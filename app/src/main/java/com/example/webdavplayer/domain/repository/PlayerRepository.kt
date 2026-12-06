@@ -11,6 +11,19 @@ import com.example.webdavplayer.domain.model.PlaybackState
  * 应用内切换内核 = release 旧 + Factory.create 新 + prepare 当前媒体。
  */
 interface PlayerRepository {
+    /** 持久化配置；变更会重建当前会话并保留进度、播放意图和当前倍速。 */
+    fun observePlaybackPreferences(): kotlinx.coroutines.flow.Flow<com.example.webdavplayer.domain.model.PlaybackPreferences> =
+        kotlinx.coroutines.flow.flowOf(com.example.webdavplayer.domain.model.PlaybackPreferences(engineType = getEngineType()))
+    suspend fun setPlaybackPreferences(preferences: com.example.webdavplayer.domain.model.PlaybackPreferences) {
+        setEngineType(preferences.engineType)
+    }
+    /** 重建或释放后同步通知渲染层，不能只在 prepare 后读取一次。 */
+    fun observePlayer(): kotlinx.coroutines.flow.Flow<androidx.media3.common.Player?> = kotlinx.coroutines.flow.flowOf(getPlayer())
+    fun observeSpeed(): kotlinx.coroutines.flow.Flow<Float> = kotlinx.coroutines.flow.flowOf(1f)
+    fun getPlayWhenReady(): Boolean = getState() == PlaybackState.PLAYING
+    /** 仅移除仍归属于此监听器的订阅，避免旧页面解绑新页面。 */
+    fun clearListener(listener: EngineListener) { if (getState() != PlaybackState.IDLE) setListener(null) }
+
     /** 当前内核类型。 */
     fun getEngineType(): EngineType
 

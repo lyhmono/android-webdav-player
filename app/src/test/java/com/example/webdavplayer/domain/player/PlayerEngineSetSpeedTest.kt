@@ -69,7 +69,7 @@ class PlayerEngineSetSpeedTest {
         val repo = SpeedRecordingPlayerRepository()
         repo.prepare(sampleMedia())
         repo.setSpeed(1.5f)
-        repo.setEngineType(EngineType.VLC)
+        repo.setEngineType(EngineType.MEDIA3)
         assertEquals("切内核后应重放倍速", 1.5f, repo.engine.lastSpeed)
     }
 

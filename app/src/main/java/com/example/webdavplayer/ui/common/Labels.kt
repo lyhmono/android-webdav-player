@@ -14,7 +14,6 @@ fun modeLabel(mode: PlayMode): String = when (mode) {
 
 fun engineLabel(type: EngineType): String = when (type) {
     EngineType.MEDIA3 -> "Media3 / ExoPlayer"
-    EngineType.VLC -> "libVLC"
 }
 
 fun stateLabel(state: PlaybackState): String = when (state) {

@@ -29,18 +29,30 @@ jobs:
         run: yes | sdkmanager --licenses >/dev/null || true
 
       - name: 安装编译所需平台与构建工具
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      - name: 配置 Gradle 8.6（无 wrapper，显式指定版本）
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: "8.6"
+      - name: 配置 Gradle 缓存
+        uses: gradle/actions/setup-gradle@v4
 
       - name: 运行单元测试（纯 JVM，无需设备）
-        run: gradle :app:testDebugUnitTest
+        run: ./gradlew :app:testDebugUnitTest
+
+      - name: 运行 Android 静态检查
+        run: ./gradlew :app:lintDebug
+
+      - name: 保存测试和静态检查报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.*
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
 
       - name: 构建 debug APK
-        run: gradle :app:assembleDebug
+        run: ./gradlew :app:assembleDebug
 
       - name: 上传 debug APK 产物
         uses: actions/upload-artifact@v4

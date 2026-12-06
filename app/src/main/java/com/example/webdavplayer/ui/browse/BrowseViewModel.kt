@@ -17,6 +17,8 @@ import com.example.webdavplayer.domain.usecase.BrowseDirectoryUseCase
 import com.example.webdavplayer.domain.usecase.PlayMediaUseCase
 import com.example.webdavplayer.domain.usecase.RenameMoveDeleteUseCase
 import com.example.webdavplayer.domain.usecase.UploadFileUseCase
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -98,6 +100,9 @@ class BrowseViewModel @Inject constructor(
      * 重命名/移动/删除/上传等变更操作成功后调用，使 Room 缓存立即与服务器对齐、
      * Paging3 自动失效并展示最新列表（§一致性修复：避免变更后当前目录残留陈旧条目）。
      */
+    fun refreshCurrentDir() = forceRefreshCurrentDir()
+
+    /** 强制刷新忽略缓存 TTL。 */
     private fun forceRefreshCurrentDir() {
         viewModelScope.launch {
             _isLoading.value = true
@@ -120,7 +125,7 @@ class BrowseViewModel @Inject constructor(
     /** 长按目录：识别其中视频并加入播放列表（§1.5）。 */
     fun onDirLongClick(dir: RemoteFile) {
         viewModelScope.launch {
-            when (val r = addVideos(serverId, dir.parentPath, replace = false)) {
+            when (val r = addVideos(serverId, fullPath(dir.name), replace = false)) {
                 is Result.Success -> _videosAdded.value = r.data.size
                 is Result.Error -> _error.value = friendlyError(r.throwable)
             }
@@ -128,8 +133,16 @@ class BrowseViewModel @Inject constructor(
     }
 
     fun upload(parentPath: String, fileName: String, source: Source, size: Long?) {
-        viewModelScope.launch {
-            when (val r = uploadUseCase(serverId, parentPath, fileName, source, size)) {
+        // 立即接管 Source；即使作用域已取消，也进入 use 的 finally 并关闭流。
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val result = try {
+                source.use { uploadUseCase(serverId, parentPath, fileName, it, size) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                Result.Error(failure)
+            }
+            when (val r = result) {
                 is Result.Success -> {
                     _message.value = "上传成功"
                     forceRefreshCurrentDir()

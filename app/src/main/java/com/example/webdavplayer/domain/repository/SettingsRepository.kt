@@ -2,6 +2,7 @@ package com.example.webdavplayer.domain.repository
 
 import com.example.webdavplayer.domain.model.EngineType
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 /**
  * 轻量偏好仓库（§8 / T11）。
@@ -11,6 +12,14 @@ import kotlinx.coroutines.flow.Flow
  * 并在切换时驱动播放列表按归属过滤（§7 / T12）。接口向后兼容，既有方法不变。
  */
 interface SettingsRepository {
+    suspend fun getPlaybackPreferences(): com.example.webdavplayer.domain.model.PlaybackPreferences =
+        com.example.webdavplayer.domain.model.PlaybackPreferences(engineType = getEngineType())
+    fun observePlaybackPreferences(): Flow<com.example.webdavplayer.domain.model.PlaybackPreferences> =
+        observeEngineType().map { com.example.webdavplayer.domain.model.PlaybackPreferences(engineType = it) }
+    suspend fun setPlaybackPreferences(preferences: com.example.webdavplayer.domain.model.PlaybackPreferences) {
+        setEngineType(preferences.engineType)
+    }
+
     fun observeEngineType(): Flow<EngineType>
     fun getEngineType(): EngineType
     suspend fun setEngineType(type: EngineType)

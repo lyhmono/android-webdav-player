@@ -3,6 +3,7 @@
 package com.example.webdavplayer.ui.common
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -12,11 +13,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -28,14 +30,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.dp
 import com.example.webdavplayer.ui.theme.Spacing
 
-/**
- * 设计系统组件库（C 方案：深色磨砂原生风）。
- * - [MediaCard]：统一圆角卡片容器（12dp 圆角 + surface 表面）。
- * - [MediaTopBar]：磨砂风格顶栏（背景渐变 + 半透明表面，模拟 iOS 毛玻璃）。
- * - [SectionCard]：设置/分组用的外框卡片。
- */
+/** Shared media surfaces use theme colors and shapes in both light and dark modes. */
 
-/** 统一卡片容器：12dp 圆角 + 2dp 高度感，替代裸 ListItem。 */
+/** A selectable list card with a quiet outline and native touch feedback. */
 @Composable
 fun MediaCard(
     modifier: Modifier = Modifier,
@@ -44,7 +41,7 @@ fun MediaCard(
     onLongClick: (() -> Unit)? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = MaterialTheme.shapes.medium
     val clickModifier = if (onLongClick != null) {
         Modifier.combinedClickable(
             onClick = { onClick?.invoke() },
@@ -62,6 +59,11 @@ fun MediaCard(
             } else {
                 MaterialTheme.colorScheme.surface
             },
+        ),
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
@@ -91,7 +93,8 @@ fun SectionCard(
             modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs),
         )
         Card(
-            shape = RoundedCornerShape(12.dp),
+            shape = MaterialTheme.shapes.large,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         ) {
@@ -100,7 +103,7 @@ fun SectionCard(
     }
 }
 
-/** 磨砂风格顶栏容器：深色渐变背景（延伸到状态栏后）+ 内容自动避让状态栏。 */
+/** Subtle brand tint behind a top bar that respects status bars and display cutouts. */
 @Composable
 fun MediaTopBar(
     modifier: Modifier = Modifier,
@@ -112,15 +115,15 @@ fun MediaTopBar(
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    0f to bg.copy(alpha = 0.98f),
-                    1f to bg.copy(alpha = 0.85f),
+                    0f to MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f),
+                    1f to bg,
                 )
             ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal = Spacing.md, vertical = Spacing.sm),
             verticalAlignment = Alignment.CenterVertically,
             content = content,

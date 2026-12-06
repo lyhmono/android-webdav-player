@@ -2,58 +2,33 @@
 
 package com.example.webdavplayer.ui.servers
 
+import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import com.example.webdavplayer.ui.common.EmptyView
+import com.example.webdavplayer.domain.model.ServerConfig
 import com.example.webdavplayer.ui.common.MediaCard
 import com.example.webdavplayer.ui.common.MediaTopBar
 import com.example.webdavplayer.ui.player.PlayerViewModel
 import com.example.webdavplayer.ui.playlist.PlaylistViewModel
-import com.example.webdavplayer.ui.theme.Spacing
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ServerListScreen(
     navController: NavHostController,
@@ -68,139 +43,99 @@ fun ServerListScreen(
     Scaffold(
         topBar = {
             MediaTopBar {
-                Text(
-                    "服务器",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f).padding(start = Spacing.sm),
-                )
-                IconButton(onClick = { navController.navigate("log") }) {
-                    Icon(Icons.Filled.Info, contentDescription = "日志")
-                }
+                Text("媒体空间", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                IconButton(onClick = { navController.navigate("downloads") }) { Icon(Icons.Default.OfflinePin, "离线媒体") }
+                IconButton(onClick = { navController.navigate("settings") }) { Icon(Icons.Default.Settings, "设置") }
+                IconButton(onClick = { navController.navigate("log") }) { Icon(Icons.Default.Info, "诊断日志") }
             }
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
+            if (servers.isNotEmpty()) ExtendedFloatingActionButton(
                 onClick = { navController.navigate("server_config") },
-                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                text = { Text("添加服务器") },
+                icon = { Icon(Icons.Default.Add, null) },
+                text = { Text("添加媒体源") },
             )
         },
     ) { padding ->
         if (servers.isEmpty()) {
-            Box(
-                Modifier.fillMaxSize().padding(padding),
-                contentAlignment = Alignment.Center,
-            ) { EmptyView("还没有服务器，点击右下角添加", icon = Icons.Filled.CloudOff) }
+            Column(Modifier.fillMaxSize().padding(padding).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Box(Modifier.size(88.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.CloudQueue, null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.primary)
+                }
+                Spacer(Modifier.height(24.dp))
+                Text("连接你的媒体库", style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(8.dp))
+                Text("添加 WebDAV 媒体源，在这里浏览和播放云端视频、音乐与图片。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(24.dp))
+                Button(onClick = { navController.navigate("server_config") }) {
+                    Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("添加第一个媒体源")
+                }
+            }
         } else {
             LazyColumn(
-                Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .padding(Spacing.md),
-                verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(servers, key = { it.id }) { server ->
-                    val isCurrent = server.id == currentId
-                    MediaCard(
-                        selected = isCurrent,
-                        onClick = {
-                            // C5：记住当前服务器，导航按 serverId 隔离（§7）
-                            viewModel.selectServer(server.id)
-                            navController.navigate("browse/${server.id}")
-                        },
-                        modifier = Modifier.animateItemPlacement(),
-                    ) {
-                        // 当前服务器左侧橙色细条
-                        if (isCurrent) {
-                            Box(
-                                Modifier
-                                    .width(4.dp)
-                                    .height(40.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(MaterialTheme.colorScheme.primary),
-                            )
-                        }
-                        // 圆形首字母头像
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isCurrent) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    }
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = server.name.ifEmpty { "W" }.first().uppercase(),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = if (isCurrent) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .padding(vertical = 2.dp),
-                        ) {
-                            Text(
-                                text = server.name.ifEmpty { server.baseUrl },
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = server.baseUrl,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (isCurrent) {
-                            Icon(
-                                Icons.Filled.Check,
-                                contentDescription = "当前",
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        IconButton(onClick = {
-                            navController.navigate("server_config?serverId=${server.id}")
-                        }) {
-                            Icon(Icons.Filled.Edit, contentDescription = "编辑")
-                        }
-                        IconButton(onClick = { toDelete = server.id }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "删除")
-                        }
+                item(key = "library-intro") {
+                    Column(Modifier.padding(horizontal = 4.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("你的云端媒体库", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                        Text("${servers.size} 个媒体来源 · 轻触即可浏览", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+                items(servers, key = { it.id }) { server ->
+                    ServerRow(
+                        server = server,
+                        isCurrent = server.id == currentId,
+                        onOpen = { viewModel.selectServer(server.id); navController.navigate("browse/${server.id}") },
+                        onEdit = { navController.navigate("server_config?serverId=${server.id}") },
+                        onDelete = { toDelete = server.id },
+                        modifier = Modifier.animateItemPlacement(),
+                    )
                 }
             }
         }
     }
 
-    if (toDelete != null) {
+    toDelete?.let { id ->
+        val name = servers.firstOrNull { it.id == id }?.name?.ifBlank { "此媒体源" } ?: "此媒体源"
         AlertDialog(
             onDismissRequest = { toDelete = null },
-            title = { Text("删除服务器") },
-            text = { Text("确定删除该服务器配置吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.removeServer(toDelete!!)
-                        toDelete = null
-                    },
-                ) { Text("删除") }
-            },
-            dismissButton = {
-                TextButton(onClick = { toDelete = null }) { Text("取消") }
-            },
+            title = { Text("移除媒体源？") },
+            text = { Text("将移除「$name」的服务器配置。服务器中的原始文件不受影响。") },
+            confirmButton = { TextButton(onClick = { viewModel.removeServer(id); toDelete = null }) { Text("移除", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("保留") } },
         )
+    }
+}
+
+@Composable
+private fun ServerRow(server: ServerConfig, isCurrent: Boolean, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit, modifier: Modifier = Modifier) {
+    var menuExpanded by remember(server.id) { mutableStateOf(false) }
+    val uri = remember(server.baseUrl) { Uri.parse(server.baseUrl) }
+    // Show a useful endpoint without exposing URL credentials or query parameters.
+    val address = remember(server.baseUrl) {
+        uri.host?.let { host -> host + if (uri.port > 0) ":${uri.port}" else "" } ?: "WebDAV 媒体源"
+    }
+    val secure = uri.scheme.equals("https", ignoreCase = true)
+    MediaCard(selected = isCurrent, onClick = onOpen, onLongClick = { menuExpanded = true }, modifier = modifier) {
+        Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Storage, null, tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Column(Modifier.weight(1f).padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(server.name.ifBlank { address }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (secure) "HTTPS" else "HTTP", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (isCurrent) Text("上次使用", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        Box {
+            IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Default.MoreVert, "${server.name}的操作") }
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                DropdownMenuItem(text = { Text("编辑配置") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { menuExpanded = false; onEdit() })
+                DropdownMenuItem(text = { Text("移除媒体源", color = MaterialTheme.colorScheme.error) }, leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) }, onClick = { menuExpanded = false; onDelete() })
+            }
+        }
     }
 }

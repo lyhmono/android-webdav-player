@@ -13,12 +13,23 @@ import com.example.webdavplayer.domain.model.EngineType
 import com.example.webdavplayer.domain.model.MediaType
 import com.example.webdavplayer.domain.model.PlayMode
 import com.example.webdavplayer.domain.model.PlaybackState
+import com.example.webdavplayer.domain.model.PlaybackPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
+import kotlin.coroutines.resumeWithException
 import com.example.webdavplayer.domain.model.PlaylistItem
 import com.example.webdavplayer.domain.player.PlaylistController
 import com.example.webdavplayer.domain.repository.PlayerRepository
 import com.example.webdavplayer.domain.repository.PlaylistRepository
 import com.example.webdavplayer.domain.usecase.ClearProgressUseCase
 import com.example.webdavplayer.domain.usecase.PlayMediaUseCase
+import com.example.webdavplayer.domain.usecase.ReplacePlaybackQueueUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,8 +37,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import javax.inject.Inject
@@ -45,6 +58,7 @@ class PlayerViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
     private val playlistController: PlaylistController,
     private val playMedia: PlayMediaUseCase,
+    private val replacePlaybackQueue: ReplacePlaybackQueueUseCase,
     private val clearProgress: ClearProgressUseCase,
     private val networkMonitor: NetworkMonitor,
     private val webDavClient: WebDavClient,
@@ -64,6 +78,11 @@ class PlayerViewModel @Inject constructor(
 
     private val _engineType = MutableStateFlow<EngineType>(EngineType.MEDIA3)
     val engineType: StateFlow<EngineType> = _engineType.asStateFlow()
+
+    val playbackPreferences: StateFlow<PlaybackPreferences> = playerRepository.observePlaybackPreferences()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PlaybackPreferences())
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
     /** 当前播放倍速（1.0 = 正常）。 */
     private val _speed = MutableStateFlow(1.0f)
@@ -102,11 +121,14 @@ class PlayerViewModel @Inject constructor(
     private var playJob: Job? = null
     /** 图片下载协程（#25：快速切图时取消旧协程，避免旧图晚返回覆盖新图）。 */
     private var imageJob: Job? = null
+    private var mediaGeneration = 0L
+    private var cleared = false
+    private var queueSelectionJob: Job? = null
 
     /** 引擎事件监听（方案 C：直连引擎后由它驱动状态/进度/自然结束）。 */
     private val engineListener = object : EngineListener {
         override fun onStateChange(state: PlaybackState) {
-            _state.value = state
+            if (!cleared && _currentMediaType.value != MediaType.IMAGE) _state.value = state
         }
 
         override fun onProgress(positionMs: Long, durationMs: Long) {
@@ -121,7 +143,9 @@ class PlayerViewModel @Inject constructor(
         }
 
         override fun onError(throwable: Throwable) {
+            if (cleared || throwable is CancellationException) return
             _state.value = PlaybackState.ERROR
+            _errorMessage.value = "播放失败，请检查连接或媒体格式后重试"
         }
 
         override fun onVideoSizeChanged(width: Int, height: Int) {
@@ -132,13 +156,36 @@ class PlayerViewModel @Inject constructor(
     init {
         _engineType.value = playerRepository.getEngineType()
         playerRepository.setListener(engineListener)
+        _state.value = playerRepository.getState()
+        _position.value = playerRepository.getCurrentPosition()
+        _duration.value = playerRepository.getDurationMs()
+        viewModelScope.launch {
+            playerRepository.observePlayer().collect { _player.value = it }
+        }
+        viewModelScope.launch {
+            playerRepository.observeSpeed().collect { _speed.value = it }
+        }
         viewModelScope.launch {
             playlistRepository.observeItems().collect { items ->
                 playlistController.sync(items)
-                // 列表被清空时复位当前项，保证下一次填充列表可自动播放
+                // 清空队列同时结束自有任务与会话，避免迷你栏消失后仍继续出声。
                 if (items.isEmpty()) {
+                    ++mediaGeneration
+                    playJob?.cancel()
+                    imageJob?.cancel()
+                    playJob = null
+                    imageJob = null
+                    playerRepository.release()
                     _currentItemId.value = null
                     _currentMediaType.value = MediaType.OTHER
+                    _title.value = ""
+                    _player.value = null
+                    _imageBitmap.value = null
+                    _position.value = 0L
+                    _duration.value = 0L
+                    _videoAspect.value = 0f
+                    _errorMessage.value = null
+                    _state.value = PlaybackState.IDLE
                 }
             }
         }
@@ -147,9 +194,33 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /** 下载可跨服务器；等 UI 队列也已切换后统一启播，再导航，避免旧队列自动抢播。 */
+    fun playFromDownloads(item: PlaylistItem, onReady: () -> Unit) {
+        queueSelectionJob?.cancel()
+        queueSelectionJob = viewModelScope.launch {
+            try {
+                replacePlaybackQueue(item)
+                items.first { queue -> queue.any { it.id == item.id && it.serverId == item.serverId } }
+                currentCoroutineContext().ensureActive()
+                playItem(item)
+                onReady()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                engineListener.onError(error)
+            }
+        }
+    }
+
     /** 播放某一列表项（方案 C：直连引擎，无 MediaController 中转）。 */
     fun playItem(item: PlaylistItem) {
+        val generation = ++mediaGeneration
         playJob?.cancel()
+        imageJob?.cancel()
+        imageJob = null
+        playerRepository.pause()
+        _errorMessage.value = null
+        _state.value = PlaybackState.PREPARING
         _title.value = item.name
         _currentItemId.value = item.id
         _currentMediaType.value = item.mediaType
@@ -161,49 +232,89 @@ class PlayerViewModel @Inject constructor(
         // 清掉旧图片 Bitmap——避免切到视频后旧 Bitmap 内存不释放
         _imageBitmap.value = null
         playJob = viewModelScope.launch {
-            when (val r = playMedia(item)) {
-                is Result.Success -> {
-                    if (r.data.mediaType == MediaType.IMAGE) {
-                        // 图片：不走播放引擎，直接下载 Bitmap 展示
-                        loadImage(r.data.uri, r.data.headers)
-                    } else {
-                        _player.value = playerRepository.getPlayer()
+            try {
+                val result = playMedia(item)
+                currentCoroutineContext().ensureActive()
+                if (generation != mediaGeneration) return@launch
+                when (result) {
+                    is Result.Success -> {
+                        if (result.data.mediaType == MediaType.IMAGE) {
+                            _player.value = null
+                            loadImage(result.data.uri, result.data.headers, generation)
+                        } else {
+                            _player.value = playerRepository.getPlayer()
+                        }
+                    }
+                    is Result.Error -> {
+                        if (result.throwable is CancellationException) throw result.throwable
+                        engineListener.onError(result.throwable)
                     }
                 }
-                is Result.Error -> _state.value = PlaybackState.ERROR
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (generation == mediaGeneration) engineListener.onError(error)
             }
         }
     }
 
     /** 下载 WebDAV 图片并解码为 Bitmap（复用共享 OkHttp：自签信任 + Digest 鉴权）。 */
-    private fun loadImage(uri: String, headers: Map<String, String>) {
+    private fun loadImage(uri: String, headers: Map<String, String>, generation: Long) {
         imageJob?.cancel()
         _imageBitmap.value = null
         _state.value = PlaybackState.PREPARING
         imageJob = viewModelScope.launch {
-            val bmp = withContext(Dispatchers.IO) {
-                try {
-                    val req = Request.Builder().url(uri)
-                    headers.forEach { (k, v) -> req.header(k, v) }
-                    webDavClient.getOkHttpClient().newCall(req.build()).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            null
-                        } else {
-                            resp.body?.byteStream()?.use { BitmapFactory.decodeStream(it) }
-                        }
+            try {
+                val bitmap = if (uri.startsWith("http://", true) || uri.startsWith("https://", true)) {
+                    downloadImage(uri, headers)
+                } else {
+                    withContext(Dispatchers.IO) {
+                        val path = android.net.Uri.parse(uri).let { if (it.scheme == "file") it.path else uri }
+                        BitmapFactory.decodeFile(path) ?: throw IOException("图片无法解码")
                     }
-                } catch (_: Exception) {
-                    null
                 }
-            }
-            if (bmp != null) {
-                _imageBitmap.value = bmp
+                currentCoroutineContext().ensureActive()
+                if (generation != mediaGeneration) return@launch
+                _imageBitmap.value = bitmap
                 _state.value = PlaybackState.PLAYING
-            } else {
-                _state.value = PlaybackState.ERROR
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (generation == mediaGeneration) {
+                    _state.value = PlaybackState.ERROR
+                    _errorMessage.value = "图片加载失败，请检查连接或图片格式后重试"
+                }
             }
         }
     }
+
+    /** 请求随协程取消；OkHttp 的 IO 回调中解码，不阻塞主线程，不记录鉴权头。 */
+    private suspend fun downloadImage(uri: String, headers: Map<String, String>): Bitmap =
+        suspendCancellableCoroutine { continuation ->
+            val request = Request.Builder().url(uri).apply {
+                headers.forEach { (key, value) -> header(key, value) }
+            }.build()
+            val call = webDavClient.getOkHttpClient().newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWithException(e)
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val bitmap = response.use {
+                            if (!it.isSuccessful) throw IOException("图片请求失败：HTTP ${it.code}")
+                            it.body?.byteStream()?.use(BitmapFactory::decodeStream)
+                                ?: throw IOException("图片无法解码")
+                        }
+                        if (continuation.isActive) continuation.resumeWith(kotlin.Result.success(bitmap))
+                        else bitmap.recycle()
+                    } catch (error: Exception) {
+                        continuation.resumeWithException(error)
+                    }
+                }
+            })
+        }
 
     fun play() = playerRepository.play()
 
@@ -212,13 +323,17 @@ class PlayerViewModel @Inject constructor(
     fun seekTo(ms: Long) = playerRepository.seekTo(ms)
 
     fun togglePlay() {
-        if (_state.value == PlaybackState.PLAYING) pause() else play()
+        if (playerRepository.getPlayWhenReady()) pause() else play()
     }
 
     /** 设置播放倍速。 */
     fun setSpeed(speed: Float) {
-        _speed.value = speed
+        if (!speed.isFinite() || speed !in PlaybackPreferences.MIN_SPEED..PlaybackPreferences.MAX_SPEED) {
+            _errorMessage.value = "播放倍速必须在 0.25 至 3.0 之间"
+            return
+        }
         playerRepository.setSpeed(speed)
+        _speed.value = speed
     }
 
     fun next() {
@@ -250,10 +365,31 @@ class PlayerViewModel @Inject constructor(
     /** 应用内切换内核（§1.2）。 */
     fun switchEngine(type: EngineType) {
         viewModelScope.launch {
-            playerRepository.setEngineType(type)
-            _engineType.value = type
+            try {
+                playerRepository.setEngineType(type)
+                _engineType.value = playerRepository.getEngineType()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                engineListener.onError(error)
+            }
         }
     }
+
+    fun setPlaybackPreferences(preferences: PlaybackPreferences) {
+        viewModelScope.launch {
+            try {
+                playerRepository.setPlaybackPreferences(preferences)
+                _engineType.value = preferences.engineType
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                engineListener.onError(error)
+            }
+        }
+    }
+
+    fun clearError() { _errorMessage.value = null }
 
     /**
      * 清除当前项的播放进度断点并“从头播放”（C3 UI 菜单项）。
@@ -268,9 +404,14 @@ class PlayerViewModel @Inject constructor(
     }
 
     override fun onCleared() {
-        super.onCleared()
+        cleared = true
+        ++mediaGeneration
         playJob?.cancel()
         imageJob?.cancel()
-        // 单例引擎由 PlayerRepository 持有；页面退出不释放（重新进入继续复用）。
+        playerRepository.clearListener(engineListener)
+        _player.value = null
+        _imageBitmap.value = null
+        // 单例会话继续持有播放器；只解绑本页面监听，旧页面不能清掉新页面监听。
+        super.onCleared()
     }
 }

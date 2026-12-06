@@ -6,6 +6,9 @@ import com.example.webdavplayer.domain.model.PlaylistItem
 import com.example.webdavplayer.domain.player.PlaylistController
 import com.example.webdavplayer.domain.repository.MediaResolver
 import com.example.webdavplayer.domain.repository.PlayerRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import javax.inject.Inject
 
 /**
@@ -24,11 +27,21 @@ class PlayMediaUseCase @Inject constructor(
     /**
      * @return [Result] 包含可播放媒体。
      */
-    suspend operator fun invoke(item: PlaylistItem): Result<PlayableMedia> = Result.runCatching {
-        val media = mediaResolver.resolve(item)
-        playlistController.setCurrent(item)
-        playerRepository.prepare(media)
-        playerRepository.play()
-        media
+    suspend operator fun invoke(item: PlaylistItem): Result<PlayableMedia> {
+        return try {
+            currentCoroutineContext().ensureActive()
+            val media = mediaResolver.resolve(item)
+            currentCoroutineContext().ensureActive()
+            playlistController.setCurrent(item)
+            currentCoroutineContext().ensureActive()
+            playerRepository.prepare(media)
+            currentCoroutineContext().ensureActive()
+            playerRepository.play()
+            Result.Success(media)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            Result.Error(failure)
+        }
     }
 }

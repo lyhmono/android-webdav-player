@@ -34,6 +34,9 @@ interface PlayerEngine {
     /** 设置事件监听（可传 null 清除监听，用于后台服务销毁时解绑）。 */
     fun setListener(listener: EngineListener?)
 
+    /** 用户的播放意图；缓冲中仍可为 true，与 isPlaying 不同。 */
+    fun getPlayWhenReady(): Boolean = getState() == PlaybackState.PLAYING
+
     /** 当前状态快照。 */
     fun getState(): PlaybackState
 

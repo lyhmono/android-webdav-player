@@ -6,6 +6,13 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.emptyPreferences
+import com.example.webdavplayer.domain.model.PlaybackPreferences
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import java.io.IOException
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.example.webdavplayer.domain.model.EngineType
@@ -23,24 +30,49 @@ import javax.inject.Singleton
 class EnginePreference @Inject constructor(
     @ApplicationContext context: Context,
 ) {
-    private val dataStore: DataStore<Preferences> = PreferenceDataStoreFactory.create {
-        context.preferencesDataStoreFile("settings")
-    }
+    private val dataStore: DataStore<Preferences> = PreferenceDataStoreFactory.create(
+        migrations = listOf(object : androidx.datastore.core.DataMigration<Preferences> {
+            override suspend fun shouldMigrate(currentData: Preferences): Boolean =
+                currentData[stringPreferencesKey("engine_type")]?.let { it != EngineType.MEDIA3.name } == true
+
+            override suspend fun migrate(currentData: Preferences): Preferences =
+                currentData.toMutablePreferences().apply {
+                    this[stringPreferencesKey("engine_type")] = EngineType.MEDIA3.name
+                }
+
+            override suspend fun cleanUp() = Unit
+        }),
+        produceFile = { context.preferencesDataStoreFile("settings") },
+    )
 
     private val key = stringPreferencesKey("engine_type")
     private val currentServerKey = stringPreferencesKey("current_server_id")
     private val downloadDirKey = stringPreferencesKey("download_dir")
 
-    val engineTypeFlow: Flow<EngineType> = dataStore.data.map { prefs ->
-        prefs[key]
-            ?.let { runCatching { EngineType.valueOf(it) }.getOrNull() }
-            ?: EngineType.MEDIA3
+    private val bufferKey = stringPreferencesKey("playback_buffer_profile")
+    private val fallbackKey = booleanPreferencesKey("playback_decoder_fallback")
+    private val speedKey = floatPreferencesKey("playback_default_speed")
+    // 读取失败必须显式传给 UI；不能把默认值当成功读取后覆盖已存偏好。
+    private val preferences = dataStore.data
+
+    val playbackPreferencesFlow: Flow<PlaybackPreferences> = preferences.map { prefs ->
+        PlaybackPreferences.fromStored(prefs[key], prefs[bufferKey], prefs[fallbackKey], prefs[speedKey])
+    }.distinctUntilChanged()
+
+    suspend fun getPlaybackPreferences(): PlaybackPreferences = playbackPreferencesFlow.first()
+
+    suspend fun setPlaybackPreferences(value: PlaybackPreferences) {
+        dataStore.edit { prefs ->
+            prefs[key] = value.engineType.name
+            prefs[bufferKey] = value.bufferProfile.name
+            prefs[fallbackKey] = value.decoderFallbackEnabled
+            prefs[speedKey] = value.defaultSpeed
+        }
     }
 
-    suspend fun get(): EngineType =
-        dataStore.data.first()[key]
-            ?.let { runCatching { EngineType.valueOf(it) }.getOrNull() }
-            ?: EngineType.MEDIA3
+    val engineTypeFlow: Flow<EngineType> = playbackPreferencesFlow.map { it.engineType }.distinctUntilChanged()
+
+    suspend fun get(): EngineType = getPlaybackPreferences().engineType
 
     suspend fun set(type: EngineType) {
         dataStore.edit { it[key] = type.name }

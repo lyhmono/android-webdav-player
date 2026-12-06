@@ -14,6 +14,13 @@ class SettingsRepositoryImpl @Inject constructor(
     private val enginePreference: EnginePreference,
 ) : SettingsRepository {
 
+    override suspend fun getPlaybackPreferences() = enginePreference.getPlaybackPreferences()
+
+    override fun observePlaybackPreferences() = enginePreference.playbackPreferencesFlow
+
+    override suspend fun setPlaybackPreferences(preferences: com.example.webdavplayer.domain.model.PlaybackPreferences) =
+        enginePreference.setPlaybackPreferences(preferences)
+
     override fun observeEngineType(): Flow<EngineType> = enginePreference.engineTypeFlow
 
     override fun getEngineType(): EngineType = runBlocking { enginePreference.get() }

@@ -11,9 +11,15 @@ import com.example.webdavplayer.domain.model.PlaylistItem
 import com.example.webdavplayer.domain.player.PlaylistController
 import com.example.webdavplayer.domain.repository.MediaResolver
 import com.example.webdavplayer.domain.repository.PlayerRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /**
@@ -37,9 +43,10 @@ class PlayMediaUseCaseTest {
     private class FakePlayerRepository : PlayerRepository {
         val events = mutableListOf<String>()
         var lastSeekTo: Long? = null
+        var onPrepare: suspend () -> Unit = {}
         override fun getEngineType(): EngineType = EngineType.MEDIA3
         override suspend fun setEngineType(type: EngineType) {}
-        override suspend fun prepare(media: PlayableMedia) { events.add("prepare") }
+        override suspend fun prepare(media: PlayableMedia) { events.add("prepare"); onPrepare() }
         override fun play() { events.add("play") }
         override fun pause() {}
         override fun seekTo(positionMs: Long) {
@@ -80,5 +87,35 @@ class PlayMediaUseCaseTest {
         // 观看进度已禁用：一律 prepare → play，不 seek
         assertEquals(listOf("prepare", "play"), player.events)
         assertEquals(null, player.lastSeekTo)
+    }
+
+    @Test
+    fun resolverCancellationIsRethrownWithoutStartingPlayback() = runBlocking {
+        val cancelled = CancellationException("superseded request")
+        val player = FakePlayerRepository()
+        val controller = PlaylistControllerImpl()
+        val resolver = object : MediaResolver {
+            override suspend fun resolve(item: PlaylistItem): PlayableMedia = throw cancelled
+        }
+        try {
+            PlayMediaUseCase(player, controller, resolver)(item("/a.mp4"))
+            fail("cancellation must propagate")
+        } catch (error: CancellationException) {
+            assertSame(cancelled, error)
+        }
+        assertTrue(player.events.isEmpty())
+        assertEquals(null, controller.current())
+    }
+
+    @Test
+    fun cancellationReturningFromPrepareCannotStartPlayback() = runBlocking {
+        val player = FakePlayerRepository().apply {
+            onPrepare = { currentCoroutineContext().cancel() }
+        }
+        val useCase = PlayMediaUseCase(player, PlaylistControllerImpl(), FakeMediaResolver())
+        val request = launch { useCase(item("/a.mp4")) }
+        request.join()
+        assertTrue(request.isCancelled)
+        assertEquals(listOf("prepare"), player.events)
     }
 }

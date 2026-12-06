@@ -11,7 +11,11 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import com.example.webdavplayer.ui.common.findActivity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -23,13 +27,13 @@ import androidx.compose.ui.unit.sp
 val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(24.dp),
     extraLarge = RoundedCornerShape(28.dp),
 )
 
 /**
- * 统一排版层级：Apple TV 风格——标题 Medium、正文 Regular、行高 1.35-1.5。
+ * 影音界面的排版层级：清晰标题、舒展正文，同时保留系统字体缩放。
  */
 val AppTypography: Typography = Typography(
     headlineLarge = Typography().headlineLarge.copy(fontWeight = FontWeight.Medium, lineHeight = 44.sp),
@@ -111,26 +115,49 @@ private val LightColorScheme = lightColorScheme(
  * 应用主题（Material 3）。
  *
  * - [darkTheme]：是否使用深色方案，默认跟随系统。
- * - [dynamicColor]：Android 12+(API 31+) 启用 Material You 动态取色作为增强；
- *   低版本或关闭时回退到上方静态种子色板，保证全版本一致可用且对比度达标。
+ * - [dynamicColor]：Android 12+(API 31+) 使用 Material You 动态中性色，保留 teal 品牌色；
+ *   低版本或关闭时使用完整静态色板。
  */
 @Composable
 fun WebDavPlayerTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = false,
+    dynamicColor: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) {
-                dynamicDarkColorScheme(context)
-            } else {
-                dynamicLightColorScheme(context)
+    val brand = if (darkTheme) DarkColorScheme else LightColorScheme
+    // Dynamic neutrals respect the wallpaper; teal/cyan accents retain the app identity.
+    val colorScheme = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val context = LocalContext.current
+        val dynamic = if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dynamic.copy(
+            primary = brand.primary,
+            onPrimary = brand.onPrimary,
+            primaryContainer = brand.primaryContainer,
+            onPrimaryContainer = brand.onPrimaryContainer,
+            secondary = brand.secondary,
+            onSecondary = brand.onSecondary,
+            secondaryContainer = brand.secondaryContainer,
+            onSecondaryContainer = brand.onSecondaryContainer,
+            tertiary = brand.tertiary,
+            onTertiary = brand.onTertiary,
+            tertiaryContainer = brand.tertiaryContainer,
+            onTertiaryContainer = brand.onTertiaryContainer,
+            inversePrimary = brand.inversePrimary,
+        )
+    } else {
+        brand
+    }
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        val window = LocalContext.current.findActivity()?.window
+        SideEffect {
+            window?.let {
+                WindowCompat.getInsetsController(it, view).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
             }
         }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
     }
 
     MaterialTheme(
