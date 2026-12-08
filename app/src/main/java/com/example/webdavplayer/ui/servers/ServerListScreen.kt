@@ -3,6 +3,12 @@
 package com.example.webdavplayer.ui.servers
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -57,41 +63,53 @@ fun ServerListScreen(
             )
         },
     ) { padding ->
-        if (servers.isEmpty()) {
-            Column(Modifier.fillMaxSize().padding(padding).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Box(Modifier.size(88.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.CloudQueue, null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.primary)
-                }
-                Spacer(Modifier.height(24.dp))
-                Text("连接你的媒体库", style = MaterialTheme.typography.headlineSmall)
-                Spacer(Modifier.height(8.dp))
-                Text("添加 WebDAV 媒体源，在这里浏览和播放云端视频、音乐与图片。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(24.dp))
-                Button(onClick = { navController.navigate("server_config") }) {
-                    Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("添加第一个媒体源")
-                }
-            }
-        } else {
-            LazyColumn(
-                Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                item(key = "library-intro") {
-                    Column(Modifier.padding(horizontal = 4.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("你的云端媒体库", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                        Text("${servers.size} 个媒体来源 · 轻触即可浏览", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // Cross-fade between the empty state and the list so adding the first server
+        // does not pop the whole screen.
+        AnimatedContent(
+            targetState = servers.isEmpty(),
+            modifier = Modifier.fillMaxSize().padding(padding),
+            transitionSpec = {
+                fadeIn(tween(220, easing = FastOutSlowInEasing)) togetherWith
+                    fadeOut(tween(140, easing = FastOutSlowInEasing))
+            },
+            label = "serverListContent",
+        ) { isEmpty ->
+            if (isEmpty) {
+                Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Box(Modifier.size(88.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.CloudQueue, null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    Text("连接你的媒体库", style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(8.dp))
+                    Text("添加 WebDAV 媒体源，在这里浏览和播放云端视频、音乐与图片。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(24.dp))
+                    Button(onClick = { navController.navigate("server_config") }) {
+                        Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("添加第一个媒体源")
                     }
                 }
-                items(servers, key = { it.id }) { server ->
-                    ServerRow(
-                        server = server,
-                        isCurrent = server.id == currentId,
-                        onOpen = { viewModel.selectServer(server.id); navController.navigate("browse/${server.id}") },
-                        onEdit = { navController.navigate("server_config?serverId=${server.id}") },
-                        onDelete = { toDelete = server.id },
-                        modifier = Modifier.animateItemPlacement(),
-                    )
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item(key = "library-intro") {
+                        Column(Modifier.padding(horizontal = 4.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("你的云端媒体库", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                            Text("${servers.size} 个媒体来源 · 轻触即可浏览", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    items(servers, key = { it.id }) { server ->
+                        ServerRow(
+                            server = server,
+                            isCurrent = server.id == currentId,
+                            onOpen = { viewModel.selectServer(server.id); navController.navigate("browse/${server.id}") },
+                            onEdit = { navController.navigate("server_config?serverId=${server.id}") },
+                            onDelete = { toDelete = server.id },
+                            modifier = Modifier.animateItemPlacement(),
+                        )
+                    }
                 }
             }
         }

@@ -115,8 +115,8 @@ private val LightColorScheme = lightColorScheme(
  * 应用主题（Material 3）。
  *
  * - [darkTheme]：是否使用深色方案，默认跟随系统。
- * - [dynamicColor]：Android 12+(API 31+) 使用 Material You 动态中性色，保留 teal 品牌色；
- *   低版本或关闭时使用完整静态色板。
+ * - [dynamicColor]：Android 12+(API 31+) 使用壁纸的 secondary/tertiary 辅助色。
+ *   teal 主色与中性色（background/surface/outline）保留品牌色板，维持页面层次。
  */
 @Composable
 fun WebDavPlayerTheme(
@@ -125,24 +125,18 @@ fun WebDavPlayerTheme(
     content: @Composable () -> Unit,
 ) {
     val brand = if (darkTheme) DarkColorScheme else LightColorScheme
-    // Dynamic neutrals respect the wallpaper; teal/cyan accents retain the app identity.
     val colorScheme = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val context = LocalContext.current
         val dynamic = if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        dynamic.copy(
-            primary = brand.primary,
-            onPrimary = brand.onPrimary,
-            primaryContainer = brand.primaryContainer,
-            onPrimaryContainer = brand.onPrimaryContainer,
-            secondary = brand.secondary,
-            onSecondary = brand.onSecondary,
-            secondaryContainer = brand.secondaryContainer,
-            onSecondaryContainer = brand.onSecondaryContainer,
-            tertiary = brand.tertiary,
-            onTertiary = brand.onTertiary,
-            tertiaryContainer = brand.tertiaryContainer,
-            onTertiaryContainer = brand.onTertiaryContainer,
-            inversePrimary = brand.inversePrimary,
+        brand.copy(
+            secondary = dynamic.secondary,
+            onSecondary = dynamic.onSecondary,
+            secondaryContainer = dynamic.secondaryContainer,
+            onSecondaryContainer = dynamic.onSecondaryContainer,
+            tertiary = dynamic.tertiary,
+            onTertiary = dynamic.onTertiary,
+            tertiaryContainer = dynamic.tertiaryContainer,
+            onTertiaryContainer = dynamic.onTertiaryContainer,
         )
     } else {
         brand

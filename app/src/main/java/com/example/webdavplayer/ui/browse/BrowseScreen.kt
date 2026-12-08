@@ -6,6 +6,15 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -48,6 +57,9 @@ import com.example.webdavplayer.ui.theme.Spacing
 import kotlinx.coroutines.launch
 import okio.source
 
+/** Which of the three mutually exclusive browse bodies is showing, used to cross-fade between them. */
+private enum class BrowseContentState { Loading, Error, Content }
+
 @Composable
 fun BrowseScreen(
     navController: NavHostController,
@@ -80,12 +92,8 @@ fun BrowseScreen(
     LaunchedEffect(message) {
         message?.let { snackbar.showSnackbar(it); viewModel.consumeMessage() }
     }
-    LaunchedEffect(error) {
-        error?.let {
-            snackbar.showSnackbar("操作失败：$it")
-            viewModel.consumeError()
-        }
-    }
+    // Errors are shown inline (see the error card below) so a failing refresh does not
+    // re-toast on every retry. Snackbar stays reserved for one-shot operation results.
     LaunchedEffect(videosAdded) {
         videosAdded?.let {
             snackbar.showSnackbar(if (it > 0) "已将 $it 个视频加入播放列表" else "该目录未找到视频文件")
@@ -180,6 +188,45 @@ fun BrowseScreen(
                     }
                 }
             }
+            // Persistent inline error card: a refresh failure stays visible instead of
+            // flashing a snackbar on every attempt, and it never auto-dismisses.
+            // lastError keeps the text on screen while the exit animation plays, since
+            // `error` is already null by then.
+            var lastError by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(error) { if (error != null) lastError = error }
+            AnimatedVisibility(
+                visible = error != null,
+                enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                    expandVertically(tween(220, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                    shrinkVertically(tween(180, easing = FastOutSlowInEasing)),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                ) {
+                    Row(
+                        Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Default.ErrorOutline, null, Modifier.size(20.dp))
+                        Text(
+                            text = lastError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        TextButton(onClick = { viewModel.refreshCurrentDir() }) { Text("重试") }
+                        IconButton(onClick = { viewModel.consumeError() }) {
+                            Icon(Icons.Default.Close, "关闭错误提示", Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
@@ -207,29 +254,44 @@ fun BrowseScreen(
                 Text(if (lastRefreshedAt != null) "支持下拉刷新" else "从服务器同步目录", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Box(Modifier.fillMaxSize().pullRefresh(pullState)) {
-                when {
-                    refreshing && loadedFiles.isEmpty() -> LoadingView()
-                    lazyItems.loadState.refresh is LoadState.Error && loadedFiles.isEmpty() -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Text("目录暂时无法加载", style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { lazyItems.retry(); viewModel.refreshCurrentDir() }) { Text("重新加载") }
-                    }
-                    else -> LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = Spacing.md, end = Spacing.md, top = Spacing.sm, bottom = 100.dp),
-                        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-                    ) {
-                        if (files.isEmpty()) item {
-                            EmptyView(if (searchQuery.isNotBlank()) "已加载文件中没有匹配项" else "目录还是空的，上传文件后即可在此浏览", modifier = Modifier.fillMaxWidth().height(220.dp))
+                // Cross-fade between the three content states instead of swapping instantly.
+                val contentState = when {
+                    refreshing && loadedFiles.isEmpty() -> BrowseContentState.Loading
+                    lazyItems.loadState.refresh is LoadState.Error && loadedFiles.isEmpty() -> BrowseContentState.Error
+                    else -> BrowseContentState.Content
+                }
+                AnimatedContent(
+                    targetState = contentState,
+                    transitionSpec = {
+                        fadeIn(tween(200, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(120, easing = FastOutSlowInEasing))
+                    },
+                    label = "browseContent",
+                ) { state ->
+                    when (state) {
+                        BrowseContentState.Loading -> LoadingView()
+                        BrowseContentState.Error -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Text("目录暂时无法加载", style = MaterialTheme.typography.titleMedium)
+                            TextButton(onClick = { lazyItems.retry(); viewModel.refreshCurrentDir() }) { Text("重新加载") }
                         }
-                        items(files, key = { it.id }) { file ->
-                            FileRow(file, onClick = { openFile(file) }, onActions = { fileAction = file }, modifier = Modifier.animateItemPlacement())
-                        }
-                        if (lazyItems.loadState.append is LoadState.Loading) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) } }
-                        else if (lazyItems.loadState.append is LoadState.Error) item {
-                            TextButton(onClick = { lazyItems.retry() }, modifier = Modifier.fillMaxWidth()) { Text("加载更多失败，点击重试") }
-                        }
-                        else if (canLoadMore && loadedFiles.isNotEmpty()) item {
-                            TextButton(onClick = { lazyItems[lazyItems.itemCount - 1] }, modifier = Modifier.fillMaxWidth()) { Text("载入更多文件") }
+                        BrowseContentState.Content -> LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = Spacing.md, end = Spacing.md, top = Spacing.sm, bottom = 100.dp),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        ) {
+                            if (files.isEmpty()) item {
+                                EmptyView(if (searchQuery.isNotBlank()) "已加载文件中没有匹配项" else "目录还是空的，上传文件后即可在此浏览", modifier = Modifier.fillMaxWidth().height(220.dp))
+                            }
+                            items(files, key = { it.id }) { file ->
+                                FileRow(file, onClick = { openFile(file) }, onActions = { fileAction = file }, modifier = Modifier.animateItemPlacement())
+                            }
+                            if (lazyItems.loadState.append is LoadState.Loading) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) } }
+                            else if (lazyItems.loadState.append is LoadState.Error) item {
+                                TextButton(onClick = { lazyItems.retry() }, modifier = Modifier.fillMaxWidth()) { Text("加载更多失败，点击重试") }
+                            }
+                            else if (canLoadMore && loadedFiles.isNotEmpty()) item {
+                                TextButton(onClick = { lazyItems[lazyItems.itemCount - 1] }, modifier = Modifier.fillMaxWidth()) { Text("载入更多文件") }
+                            }
                         }
                     }
                 }

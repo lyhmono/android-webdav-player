@@ -1,9 +1,22 @@
 package com.example.webdavplayer.ui
 
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -46,13 +59,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -88,6 +106,26 @@ private val appDestinations = listOf(
     AppDestination("settings", "设置", Icons.Filled.Settings),
 )
 
+/** Destinations reachable from the bottom bar / rail. */
+private val topLevelRoutes = setOf("servers", "playlist", "downloads", "settings")
+
+/** Decelerating curve shared by every screen transition so motion feels like one system. */
+private val AppEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+private fun tabForRoute(route: String?): String? = when {
+    route != null && route in topLevelRoutes -> route
+    route?.startsWith("browse/") == true -> "servers"
+    route == "log" -> "settings"
+    else -> null
+}
+
+/** Cross-tab navigation fades even when a saved tab restores a browse or log page. */
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.isTabSwitch(): Boolean {
+    val from = tabForRoute(initialState.destination.route)
+    val to = tabForRoute(targetState.destination.route)
+    return from != null && to != null && from != to
+}
+
 /** Activity-scoped playback stays alive while moving between the four library destinations. */
 @Composable
 fun AppRoot() {
@@ -98,11 +136,7 @@ fun AppRoot() {
         val backStackEntry by navController.currentBackStackEntryAsState()
         val route = backStackEntry?.destination?.route.orEmpty()
         val showNavigation = route != "player" && !route.startsWith("server_config")
-        val selectedRoute = when {
-            route.startsWith("browse/") -> "servers"
-            route == "log" -> "settings"
-            else -> route.ifEmpty { "servers" }
-        }
+        val selectedRoute = tabForRoute(route) ?: route.ifEmpty { "servers" }
 
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -200,83 +234,140 @@ private fun AppNavigationRail(selectedRoute: String, onSelect: (String) -> Unit)
     }
 }
 
-/** Real media state only: no sample artwork, artificial equalizer, or unsupported image controls. */
+/**
+ * Real media state only: no sample artwork, artificial equalizer, or unsupported image controls.
+ *
+ * The bar grows/shrinks into place instead of popping, and the whole surface dips slightly
+ * while pressed so the mini player feels tappable.
+ */
 @Composable
 private fun NowPlayingBar(playerVm: PlayerViewModel, onOpen: () -> Unit) {
+    // State is collected outside AnimatedVisibility so the bar keeps tracking playback while hidden.
     val currentId by playerVm.currentItemId.collectAsStateWithLifecycle()
     val title by playerVm.title.collectAsStateWithLifecycle()
     val mediaType by playerVm.currentMediaType.collectAsStateWithLifecycle()
     val state by playerVm.state.collectAsStateWithLifecycle()
-    val position by playerVm.position.collectAsStateWithLifecycle()
-    val duration by playerVm.duration.collectAsStateWithLifecycle()
-    if (currentId == null || title.isBlank()) return
+    val visible = currentId != null && title.isNotBlank()
 
-    Surface(
-        onClick = onOpen,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.98f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "nowPlayingBarScale",
+    )
+    val elevation by animateDpAsState(
+        targetValue = if (pressed) 2.dp else 6.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "nowPlayingBarElevation",
+    )
+    val shape = MaterialTheme.shapes.large
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(200)) + expandVertically(tween(220), expandFrom = Alignment.Bottom),
+        exit = fadeOut(tween(140)) + shrinkVertically(tween(180), shrinkTowards = Alignment.Bottom),
     ) {
-        Column {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = when (mediaType) {
-                        MediaType.AUDIO -> Icons.Filled.MusicNote
-                        MediaType.IMAGE -> Icons.Filled.Image
-                        else -> Icons.Filled.Movie
-                    },
-                    contentDescription = null,
-                    modifier = Modifier.size(26.dp),
-                )
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        if (duration > 0L && mediaType != MediaType.IMAGE) {
-                            "${stateLabel(state)} · ${formatDuration(position.coerceAtLeast(0))} / ${formatDuration(duration)}"
-                        } else {
-                            if (mediaType == MediaType.IMAGE && state == PlaybackState.PLAYING) "查看图片" else stateLabel(state)
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
                 }
-                when {
-                    state == PlaybackState.PREPARING -> CircularProgressIndicator(
-                        modifier = Modifier.padding(12.dp).size(24.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                // clip = false keeps the cast shadow outside the card outline; Surface's own
+                // shape still clips the content. tonalElevation would do nothing here because
+                // the container is primaryContainer, not surface.
+                .shadow(elevation = elevation, shape = shape, clip = false)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = onOpen,
+                ),
+            shape = shape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = when (mediaType) {
+                            MediaType.AUDIO -> Icons.Filled.MusicNote
+                            MediaType.IMAGE -> Icons.Filled.Image
+                            else -> Icons.Filled.Movie
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(26.dp),
                     )
-                    mediaType != MediaType.IMAGE && state != PlaybackState.ERROR && state != PlaybackState.IDLE -> {
-                        IconButton(onClick = playerVm::togglePlay) {
-                            Icon(
-                                if (state == PlaybackState.PLAYING) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (state == PlaybackState.PLAYING) "暂停" else "播放",
-                            )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        NowPlayingStatus(playerVm, state, mediaType)
+                    }
+                    when {
+                        state == PlaybackState.PREPARING -> CircularProgressIndicator(
+                            modifier = Modifier.padding(12.dp).size(24.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        mediaType != MediaType.IMAGE && state != PlaybackState.ERROR && state != PlaybackState.IDLE -> {
+                            IconButton(onClick = playerVm::togglePlay) {
+                                Icon(
+                                    if (state == PlaybackState.PLAYING) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (state == PlaybackState.PLAYING) "暂停" else "播放",
+                                )
+                            }
                         }
                     }
+                    Icon(Icons.Filled.ChevronRight, contentDescription = "打开播放器", modifier = Modifier.size(20.dp))
                 }
-                Icon(Icons.Filled.ChevronRight, contentDescription = "打开播放器", modifier = Modifier.size(20.dp))
-            }
-            if (duration > 0L && mediaType != MediaType.IMAGE) {
-                LinearProgressIndicator(
-                    progress = { (position.toDouble() / duration).toFloat().coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f),
-                )
+                if (mediaType != MediaType.IMAGE) {
+                    NowPlayingProgress(playerVm)
+                }
             }
         }
+    }
+}
+
+/** Progress ticks invalidate only the status text and progress drawing, not the whole bar. */
+@Composable
+private fun NowPlayingStatus(playerVm: PlayerViewModel, state: PlaybackState, mediaType: MediaType) {
+    val position by playerVm.position.collectAsStateWithLifecycle()
+    val duration by playerVm.duration.collectAsStateWithLifecycle()
+    Text(
+        text = when {
+            mediaType == MediaType.IMAGE && state == PlaybackState.PLAYING -> "查看图片"
+            mediaType != MediaType.IMAGE && duration > 0L ->
+                "${stateLabel(state)} · ${formatDuration(position.coerceAtLeast(0))} / ${formatDuration(duration)}"
+            else -> stateLabel(state)
+        },
+        style = MaterialTheme.typography.labelMedium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun NowPlayingProgress(playerVm: PlayerViewModel) {
+    val duration by playerVm.duration.collectAsStateWithLifecycle()
+    if (duration > 0L) {
+        val position = playerVm.position.collectAsStateWithLifecycle()
+        LinearProgressIndicator(
+            progress = { (position.value.toDouble() / duration).toFloat().coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(2.dp),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f),
+        )
     }
 }
 
@@ -291,10 +382,38 @@ private fun AppNavHost(
         navController = navController,
         startDestination = "servers",
         modifier = modifier,
-        enterTransition = { slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Left, tween(240)) + fadeIn(tween(240)) },
-        exitTransition = { fadeOut(tween(160)) },
-        popEnterTransition = { fadeIn(tween(240)) },
-        popExitTransition = { slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Right, tween(240)) + fadeOut(tween(160)) },
+        // Tab switches cross-fade in place; only deeper navigation uses the horizontal push.
+        enterTransition = {
+            if (isTabSwitch()) {
+                fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.98f)
+            } else {
+                slideIntoContainer(
+                    AnimatedContentTransitionScope.SlideDirection.Left,
+                    tween(280, easing = AppEasing),
+                ) + fadeIn(tween(200))
+            }
+        },
+        exitTransition = { fadeOut(tween(if (isTabSwitch()) 140 else 160)) },
+        popEnterTransition = {
+            if (isTabSwitch()) {
+                fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.98f)
+            } else {
+                slideIntoContainer(
+                    AnimatedContentTransitionScope.SlideDirection.Right,
+                    tween(260, easing = AppEasing),
+                ) + fadeIn(tween(200))
+            }
+        },
+        popExitTransition = {
+            if (isTabSwitch()) {
+                fadeOut(tween(140))
+            } else {
+                slideOutOfContainer(
+                    AnimatedContentTransitionScope.SlideDirection.Right,
+                    tween(240, easing = AppEasing),
+                ) + fadeOut(tween(160))
+            }
+        },
     ) {
         composable("servers") { ServerListScreen(navController, playerVm, playlistVm) }
         composable(

@@ -115,8 +115,9 @@ class PlayerRepositoryImpl @Inject constructor(
                     val httpClient = if (isRemote(media)) {
                         val config = serverRepository.getById(media.serverId)
                             ?: throw IllegalStateException("找不到服务器配置：${media.serverId}")
-                        webDavClient.connect(config)
-                        webDavClient.getOkHttpClient()
+                        // 取该服务器会话的「流式」客户端：读超时更宽松，大文件 seek 不会被
+                        // 误判超时中断；且会话绑定 serverId，不会借用其它服务器的凭据。
+                        webDavClient.connect(config).streamingHttpClient()
                     } else null
                     currentCoroutineContext().ensureActive()
                     if (generation != requestGeneration.get()) throw CancellationException("播放请求已被替换")

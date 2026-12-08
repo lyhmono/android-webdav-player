@@ -1,5 +1,12 @@
 package com.example.webdavplayer.ui.servers
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,9 +16,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -21,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
@@ -94,6 +109,18 @@ fun ServerConfigScreen(
         }
     }
 
+    fun buildConfig(): ServerConfig = ServerConfig(
+        id = serverId ?: UUID.randomUUID().toString(),
+        name = name.ifBlank { url },
+        baseUrl = url,
+        path = path,
+        username = username,
+        encryptedPassword = password,
+        authType = authType,
+        trustSelfSigned = trustSelf,
+        createdAt = System.currentTimeMillis(),
+    )
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -107,7 +134,11 @@ fun ServerConfigScreen(
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).padding(Spacing.lg),
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(Spacing.lg),
             verticalArrangement = Arrangement.spacedBy(Spacing.md),
         ) {
             OutlinedTextField(
@@ -168,28 +199,43 @@ fun ServerConfigScreen(
                 }
             }
 
-            if (lastError != null) {
-                Text(
-                    "连接失败：$lastError",
-                    color = MaterialTheme.colorScheme.error,
-                )
+            AnimatedVisibility(
+                visible = lastError != null,
+                enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                    expandVertically(tween(220, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                    shrinkVertically(tween(180, easing = FastOutSlowInEasing)),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Default.ErrorOutline, null, Modifier.size(20.dp))
+                        Text(
+                            text = lastError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { viewModel.attemptConnect(buildConfig()) },
+                            enabled = !connecting && url.isNotBlank(),
+                        ) { Text("重试") }
+                        IconButton(onClick = { viewModel.consumeError() }) {
+                            Icon(Icons.Default.Close, "关闭错误提示", Modifier.size(18.dp))
+                        }
+                    }
+                }
             }
 
             Button(
-                onClick = {
-                    val config = ServerConfig(
-                        id = serverId ?: UUID.randomUUID().toString(),
-                        name = name.ifEmpty { url },
-                        baseUrl = url,
-                        path = path,
-                        username = username,
-                        encryptedPassword = password,
-                        authType = authType,
-                        trustSelfSigned = trustSelf,
-                        createdAt = System.currentTimeMillis(),
-                    )
-                    viewModel.attemptConnect(config)
-                },
+                onClick = { viewModel.attemptConnect(buildConfig()) },
                 enabled = !connecting && url.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             ) {

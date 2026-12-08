@@ -2,6 +2,12 @@
 
 package com.example.webdavplayer.ui.playlist
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -82,64 +88,76 @@ fun PlaylistScreen(navController: NavHostController, playerVm: PlayerViewModel, 
                     FilterChip(selected = mode == candidate, onClick = { playlistVm.setMode(candidate) }, label = { Text(modeLabel(candidate)) })
                 }
             }
-            if (items.isEmpty()) {
-                Column(Modifier.fillMaxWidth().weight(1f).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Icon(Icons.Default.QueueMusic, null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.height(20.dp))
-                    Text("下一部精彩，等你加入", style = MaterialTheme.typography.titleLarge)
-                    Spacer(Modifier.height(8.dp))
-                    Text("在媒体库中播放文件，或打开目录菜单，将其中的视频加入队列。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(24.dp))
-                    Button(onClick = { navController.navigate("servers") { popUpTo("servers") { inclusive = true }; launchSingleTop = true } }) { Text("前往媒体库") }
-                }
-            } else {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("接下来播放", style = MaterialTheme.typography.titleSmall)
-                    Text("拖动手柄调整顺序", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
-                        val isCurrent = item.id == currentItemId
-                        val isDragging = draggedId == item.id
-                        PlaylistRow(
-                            item = item,
-                            position = index + 1,
-                            isCurrent = isCurrent,
-                            isPlaying = isCurrent && playerState == PlaybackState.PLAYING,
-                            canMoveUp = index > 0,
-                            canMoveDown = index < items.lastIndex,
-                            onMove = { offset ->
-                                val from = latestItems.indexOfFirst { it.id == item.id }
-                                val to = from + offset
-                                if (from >= 0 && to in latestItems.indices) playlistVm.reorder(from, to)
-                            },
-                            modifier = Modifier.fillMaxWidth().zIndex(if (isDragging) 1f else 0f).graphicsLayer {
-                                translationY = if (isDragging) dragOffset else 0f
-                                alpha = if (isDragging) 0.9f else 1f
-                            }.animateItemPlacement(),
-                            onClick = { playerVm.playItem(item); navController.navigate("player") },
-                            onRemove = { playlistVm.removeItem(item.id) },
-                            // Use stable identity and the latest list at both gesture boundaries.
-                            // A pointerInput(Unit) closure would keep the original row index after reorder.
-                            dragModifier = Modifier.pointerInput(item.id) {
-                                detectDragGestures(
-                                    onDragStart = {
-                                        draggedId = item.id
-                                        dragOffset = 0f
-                                        val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.id }
-                                        dragStartCenter = visible?.let { it.offset + it.size / 2f } ?: 0f
+            AnimatedContent(
+                targetState = items.isEmpty(),
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                transitionSpec = {
+                    fadeIn(tween(200, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(120, easing = FastOutSlowInEasing))
+                },
+                label = "playlistContent",
+            ) { isEmpty ->
+                if (isEmpty) {
+                    Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Icon(Icons.Default.QueueMusic, null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(20.dp))
+                        Text("下一部精彩，等你加入", style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Text("在媒体库中播放文件，或打开目录菜单，将其中的视频加入队列。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(24.dp))
+                        Button(onClick = { navController.navigate("servers") { popUpTo("servers") { inclusive = true }; launchSingleTop = true } }) { Text("前往媒体库") }
+                    }
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("接下来播放", style = MaterialTheme.typography.titleSmall)
+                            Text("拖动手柄调整顺序", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+                                val isCurrent = item.id == currentItemId
+                                val isDragging = draggedId == item.id
+                                PlaylistRow(
+                                    item = item,
+                                    position = index + 1,
+                                    isCurrent = isCurrent,
+                                    isPlaying = isCurrent && playerState == PlaybackState.PLAYING,
+                                    canMoveUp = index > 0,
+                                    canMoveDown = index < items.lastIndex,
+                                    onMove = { offset ->
+                                        val from = latestItems.indexOfFirst { it.id == item.id }
+                                        val to = from + offset
+                                        if (from >= 0 && to in latestItems.indices) playlistVm.reorder(from, to)
                                     },
-                                    onDragEnd = { finishDrag(true) },
-                                    onDragCancel = { finishDrag(false) },
-                                    onDrag = { change, amount -> change.consume(); dragOffset += amount.y },
+                                    modifier = Modifier.fillMaxWidth().zIndex(if (isDragging) 1f else 0f).graphicsLayer {
+                                        translationY = if (isDragging) dragOffset else 0f
+                                        alpha = if (isDragging) 0.9f else 1f
+                                    }.animateItemPlacement(),
+                                    onClick = { playerVm.playItem(item); navController.navigate("player") },
+                                    onRemove = { playlistVm.removeItem(item.id) },
+                                    // Use stable identity and the latest list at both gesture boundaries.
+                                    // A pointerInput(Unit) closure would keep the original row index after reorder.
+                                    dragModifier = Modifier.pointerInput(item.id) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                draggedId = item.id
+                                                dragOffset = 0f
+                                                val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.id }
+                                                dragStartCenter = visible?.let { it.offset + it.size / 2f } ?: 0f
+                                            },
+                                            onDragEnd = { finishDrag(true) },
+                                            onDragCancel = { finishDrag(false) },
+                                            onDrag = { change, amount -> change.consume(); dragOffset += amount.y },
+                                        )
+                                    },
                                 )
-                            },
-                        )
+                            }
+                        }
                     }
                 }
             }

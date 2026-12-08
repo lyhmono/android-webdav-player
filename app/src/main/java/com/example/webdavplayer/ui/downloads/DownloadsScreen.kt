@@ -1,5 +1,14 @@
+@file:OptIn(ExperimentalFoundationApi::class)
+
 package com.example.webdavplayer.ui.downloads
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -55,31 +64,41 @@ fun DownloadsScreen(
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        if (downloads.isEmpty()) {
-            EmptyView(
-                message = "还没有离线媒体\n在媒体库中打开文件菜单，选择「下载到本地」",
-                icon = Icons.Default.DownloadDone,
-                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                item(key = "download-summary") {
-                    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                        Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.OfflinePin, null, modifier = Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                            Column {
-                                Text("${downloads.size} 个文件 · ${FileFormatter.formatSize(downloads.sumOf { it.size.coerceAtLeast(0L) })}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                                Text("删除仅移除离线副本，保留服务器原文件", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+        AnimatedContent(
+            targetState = downloads.isEmpty(),
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                fadeIn(tween(200, easing = FastOutSlowInEasing)) togetherWith
+                    fadeOut(tween(120, easing = FastOutSlowInEasing))
+            },
+            label = "downloadsContent",
+        ) { isEmpty ->
+            if (isEmpty) {
+                EmptyView(
+                    message = "还没有离线媒体\n在媒体库中打开文件菜单，选择「下载到本地」",
+                    icon = Icons.Default.DownloadDone,
+                    modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    item(key = "download-summary") {
+                        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                            Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.OfflinePin, null, modifier = Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                Column {
+                                    Text("${downloads.size} 个文件 · ${FileFormatter.formatSize(downloads.sumOf { it.size.coerceAtLeast(0L) })}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                                    Text("删除仅移除离线副本，保留服务器原文件", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                                }
                             }
                         }
                     }
-                }
-                items(downloads, key = { it.id }) { item ->
-                    DownloadRow(item = item, onPlay = onPlay?.let { play -> { play(item) } }, onDelete = { toDelete = item })
+                    items(downloads, key = { it.id }) { item ->
+                        DownloadRow(item = item, onPlay = onPlay?.let { play -> { play(item) } }, onDelete = { toDelete = item }, modifier = Modifier.animateItemPlacement())
+                    }
                 }
             }
         }
@@ -99,9 +118,9 @@ fun DownloadsScreen(
 }
 
 @Composable
-private fun DownloadRow(item: CachedMedia, onPlay: (() -> Unit)?, onDelete: () -> Unit) {
+private fun DownloadRow(item: CachedMedia, onPlay: (() -> Unit)?, onDelete: () -> Unit, modifier: Modifier = Modifier) {
     val dateFormatter = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
-    MediaCard(onClick = onPlay) {
+    MediaCard(onClick = onPlay, modifier = modifier) {
         Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
             Icon(Icons.Default.DownloadDone, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
         }

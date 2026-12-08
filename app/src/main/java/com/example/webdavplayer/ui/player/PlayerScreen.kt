@@ -2,6 +2,13 @@ package com.example.webdavplayer.ui.player
 
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -165,7 +172,18 @@ fun PlayerScreen(
                     }
                 }
 
-                if (showControls) {
+                // Fade + a short rise instead of a hard cut. The 4s auto-hide timer above is
+                // untouched: it still owns `controlsVisible`, this only animates the result.
+                // 必须写全限定名：这里在 BoxScope 里，隐式接收者会优先命中 ColumnScope 的同名
+                // 扩展函数，而它要求 ColumnScope 接收者，直接调用会编译失败。
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showControls,
+                    modifier = Modifier.fillMaxSize(),
+                    enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it / 16 },
+                    exit = fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                        slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { -it / 16 },
+                ) {
                     key(currentItemId) {
                         PlayerControls(
                             title = title, isPlaying = isPlaying,

@@ -27,6 +27,7 @@ import com.example.webdavplayer.domain.model.PlaylistItem
 import com.example.webdavplayer.domain.player.PlaylistController
 import com.example.webdavplayer.domain.repository.PlayerRepository
 import com.example.webdavplayer.domain.repository.PlaylistRepository
+import com.example.webdavplayer.domain.repository.ServerRepository
 import com.example.webdavplayer.domain.usecase.ClearProgressUseCase
 import com.example.webdavplayer.domain.usecase.PlayMediaUseCase
 import com.example.webdavplayer.domain.usecase.ReplacePlaybackQueueUseCase
@@ -62,6 +63,7 @@ class PlayerViewModel @Inject constructor(
     private val clearProgress: ClearProgressUseCase,
     private val networkMonitor: NetworkMonitor,
     private val webDavClient: WebDavClient,
+    private val serverRepository: ServerRepository,
 ) : ViewModel() {
 
     private val _title = MutableStateFlow("")
@@ -240,7 +242,7 @@ class PlayerViewModel @Inject constructor(
                     is Result.Success -> {
                         if (result.data.mediaType == MediaType.IMAGE) {
                             _player.value = null
-                            loadImage(result.data.uri, result.data.headers, generation)
+                            loadImage(result.data.uri, result.data.headers, result.data.serverId, generation)
                         } else {
                             _player.value = playerRepository.getPlayer()
                         }
@@ -259,14 +261,19 @@ class PlayerViewModel @Inject constructor(
     }
 
     /** 下载 WebDAV 图片并解码为 Bitmap（复用共享 OkHttp：自签信任 + Digest 鉴权）。 */
-    private fun loadImage(uri: String, headers: Map<String, String>, generation: Long) {
+    private fun loadImage(
+        uri: String,
+        headers: Map<String, String>,
+        serverId: String,
+        generation: Long,
+    ) {
         imageJob?.cancel()
         _imageBitmap.value = null
         _state.value = PlaybackState.PREPARING
         imageJob = viewModelScope.launch {
             try {
                 val bitmap = if (uri.startsWith("http://", true) || uri.startsWith("https://", true)) {
-                    downloadImage(uri, headers)
+                    downloadImage(uri, headers, serverId)
                 } else {
                     withContext(Dispatchers.IO) {
                         val path = android.net.Uri.parse(uri).let { if (it.scheme == "file") it.path else uri }
@@ -289,12 +296,18 @@ class PlayerViewModel @Inject constructor(
     }
 
     /** 请求随协程取消；OkHttp 的 IO 回调中解码，不阻塞主线程，不记录鉴权头。 */
-    private suspend fun downloadImage(uri: String, headers: Map<String, String>): Bitmap =
-        suspendCancellableCoroutine { continuation ->
-            val request = Request.Builder().url(uri).apply {
-                headers.forEach { (key, value) -> header(key, value) }
-            }.build()
-            val call = webDavClient.getOkHttpClient().newCall(request)
+    private suspend fun downloadImage(uri: String, headers: Map<String, String>, serverId: String): Bitmap {
+        // 按图片所属服务器取会话客户端：旧实现用「最近一次 connect」的全局客户端，
+        // 在跨服务器浏览时可能带着另一台服务器的凭据。
+        // connect 是挂起函数，必须在 suspendCancellableCoroutine 之外解析。
+        val config = serverRepository.getById(serverId)
+            ?: throw IllegalStateException("找不到服务器配置：$serverId")
+        val client = webDavClient.connect(config).streamingHttpClient()
+        val request = Request.Builder().url(uri).apply {
+            headers.forEach { (key, value) -> header(key, value) }
+        }.build()
+        return suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -315,6 +328,7 @@ class PlayerViewModel @Inject constructor(
                 }
             })
         }
+    }
 
     fun play() = playerRepository.play()
 

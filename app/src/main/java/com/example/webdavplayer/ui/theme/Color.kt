@@ -3,6 +3,9 @@ package com.example.webdavplayer.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // Teal brand accents over quiet, blue-black media surfaces.
+// 深色主题保留三档可见层次：background（页面底）< surface（卡片/栏）< surfaceVariant（图标底、
+// 输入框），否则卡片会"融"进背景，界面显得平。material3 1.2.1 没有 surfaceContainer 系列
+// （1.3.0 才引入），因此层次只靠这三档 + outlineVariant 表达。
 val DarkPrimary = Color(0xFF62DFD1)
 val DarkOnPrimary = Color(0xFF003732)
 val DarkPrimaryContainer = Color(0xFF134E49)
@@ -15,9 +18,9 @@ val DarkTertiary = Color(0xFF8CD0F3)
 val DarkOnTertiary = Color(0xFF00344B)
 val DarkTertiaryContainer = Color(0xFF164D66)
 val DarkOnTertiaryContainer = Color(0xFFC7E8FF)
-val DarkBackground = Color(0xFF080F14)
+val DarkBackground = Color(0xFF0A0F15)
 val DarkOnBackground = Color(0xFFE2EAF0)
-val DarkSurface = Color(0xFF111D25)
+val DarkSurface = Color(0xFF121B24)
 val DarkOnSurface = Color(0xFFE2EAF0)
 val DarkSurfaceVariant = Color(0xFF23343D)
 val DarkOnSurfaceVariant = Color(0xFFB7C8CF)

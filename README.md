@@ -46,6 +46,6 @@ Kotlin · Jetpack Compose · Material 3 · Hilt · Room · DataStore · Security
 
 ## 验证边界
 
-本轮验证：21 个测试类、134 项 JVM 测试通过，调试 APK 构建成功并通过签名校验。Lint 为 0 错误、94 个警告，另有 10 项 Compose 自定义检查因工具兼容问题跳过；完整结果与设备验证清单见[重构验证记录](docs/refactor-validation.md)。
+连接层以绑定服务器的会话处理浏览、播放和下载，配置页单独验证连通性；错误提示按类型区分超时、DNS、拒连、认证、证书与路径问题。底部主页面使用淡入过渡，卡片与播放条增加交互动效。本轮测试、APK 校验值和设备待验收项目见[连接与界面验证记录](docs/connection-ui-validation-20261209.md)；上一轮结果保留在[重构验证记录](docs/refactor-validation.md)。
 
 JVM 单元测试覆盖媒体类型、WebDAV 路径、播放列表、既有进度仓储、缓存键、偏好兼容与播放会话恢复。当前播放入口从头开始；设置调整时保留同一会话的进度，不提供跨重启断点续播。真机播放画面、字幕、网络认证、自签名证书和后台行为仍需在目标 Android 设备上单独验收。

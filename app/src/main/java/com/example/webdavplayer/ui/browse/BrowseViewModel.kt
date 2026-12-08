@@ -8,6 +8,13 @@ import androidx.paging.PagingData
 import com.example.webdavplayer.common.Result
 import com.example.webdavplayer.data.network.NetworkMonitor
 import com.example.webdavplayer.data.remote.WebDavPath
+import com.example.webdavplayer.domain.exception.AuthFailException
+import com.example.webdavplayer.domain.exception.CertUntrustedException
+import com.example.webdavplayer.domain.exception.InvalidServerUrlException
+import com.example.webdavplayer.domain.exception.NetworkTimeoutException
+import com.example.webdavplayer.domain.exception.NetworkUnreachableException
+import com.example.webdavplayer.domain.exception.WebDavNotFoundException
+import com.example.webdavplayer.domain.exception.WebDavProtocolException
 import com.example.webdavplayer.domain.model.PlaylistItem
 import com.example.webdavplayer.domain.model.RemoteFile
 import com.example.webdavplayer.domain.repository.CacheRepository
@@ -228,16 +235,24 @@ class BrowseViewModel @Inject constructor(
     }
 
     /**
-     * 将 WebDAV 异常转译为可读的中文提示（401/404/超时 是最常见的用户可见错误）。
+     * 将异常转译为可读的中文提示。
+     *
+     * 旧实现靠字符串包含判断类型（`contains("401")` / `contains("timeout")`），
+     * 一旦底层把异常改名就完全失效。现在按领域异常类型分派。
      */
-    private fun friendlyError(t: Throwable): String {
-        val msg = t.message ?: ""
-        return when {
-            msg.contains("401") -> "认证失败（401）：请检查用户名和密码"
-            msg.contains("404") -> "路径不存在（404）：目录可能已被移动或删除"
-            t is java.net.SocketTimeoutException || msg.contains("timeout") ->
-                "连接超时：服务器响应慢，请检查网络或稍后重试"
-            else -> msg.ifBlank { "网络错误" }
+    private fun friendlyError(t: Throwable): String = when (t) {
+        is NetworkTimeoutException -> when (t.stage) {
+            NetworkTimeoutException.Stage.CONNECT -> "连接超时：服务器地址或端口不通，请检查网络与服务状态。"
+            NetworkTimeoutException.Stage.HANDSHAKE -> "加密连接超时：若使用自签证书，请先在服务器设置中信任该证书。"
+            NetworkTimeoutException.Stage.WRITE -> "上传超时：网络较慢，请稍后重试。"
+            NetworkTimeoutException.Stage.READ -> "服务器响应超时：请检查网络后重试。"
         }
+        is NetworkUnreachableException -> t.message
+        is AuthFailException -> "认证失败：请检查用户名和密码。"
+        is WebDavNotFoundException -> "路径不存在：目录可能已被移动或删除。"
+        is WebDavProtocolException -> "服务器返回异常（HTTP ${t.statusCode}），请稍后重试。"
+        is InvalidServerUrlException -> "服务器地址无效，请回到服务器设置检查。"
+        is CertUntrustedException -> "证书不受信任：请先在服务器设置中确认信任该证书。"
+        else -> t.message?.ifBlank { "网络错误" } ?: "网络错误"
     }
 }
