@@ -1,96 +1,64 @@
-@file:OptIn(UnstableApi::class)
-
 package com.example.webdavplayer.ui.player
 
 import android.content.pm.ActivityInfo
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.Photo
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import androidx.navigation.NavHostController
 import com.example.webdavplayer.domain.model.MediaType
 import com.example.webdavplayer.domain.model.PlayMode
 import com.example.webdavplayer.domain.model.PlaybackState
-import com.example.webdavplayer.ui.common.MediaCard
-import com.example.webdavplayer.ui.common.SectionCard
 import com.example.webdavplayer.ui.common.findActivity
-import com.example.webdavplayer.ui.common.formatDuration
 import com.example.webdavplayer.ui.common.modeLabel
 import com.example.webdavplayer.ui.common.stateLabel
 import com.example.webdavplayer.ui.playlist.PlaylistViewModel
-import com.example.webdavplayer.ui.theme.Spacing
 import kotlinx.coroutines.delay
 
-private val playbackSpeeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+private val PlayerBackground = Color(0xFF090E18)
+private val PlayerPanel = Color(0xFF141E2D)
+private val PlayerAccent = Color(0xFF91D6CA)
 
-/** 控制栏自动隐藏时长 */
-private const val CONTROLS_AUTO_HIDE_MS = 3000L
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PlayerScreen(
     navController: NavHostController,
@@ -99,511 +67,321 @@ fun PlayerScreen(
 ) {
     val title by playerVm.title.collectAsStateWithLifecycle()
     val state by playerVm.state.collectAsStateWithLifecycle()
-    // #9: 不在父级订阅 position/duration——只在 PlayerControls / AudioProgressBar 内部订阅
-    //   原代码 200ms 进度回调让整个 PlayerScreen 重组（含 PlayerSurface）
     val items by playerVm.items.collectAsStateWithLifecycle()
     val mode by playerVm.mode.collectAsStateWithLifecycle()
     val mediaType by playerVm.currentMediaType.collectAsStateWithLifecycle()
-    val isOnline by playerVm.isOnline.collectAsStateWithLifecycle()
     val currentItemId by playerVm.currentItemId.collectAsStateWithLifecycle()
+    val isOnline by playerVm.isOnline.collectAsStateWithLifecycle()
     val speed by playerVm.speed.collectAsStateWithLifecycle()
     val player by playerVm.player.collectAsStateWithLifecycle()
     val videoAspect by playerVm.videoAspect.collectAsStateWithLifecycle()
-    val isPlaying = state == PlaybackState.PLAYING
-
-    var isFullScreen by rememberSaveable { mutableStateOf(false) }
-    // 用户主动退出全屏后，不再因视频比例自动重新全屏
-    var userExitedFullscreen by rememberSaveable { mutableStateOf(false) }
+    val imageBitmap by playerVm.imageBitmap.collectAsStateWithLifecycle()
     val isVideo = mediaType == MediaType.VIDEO
-    // #1/#19：fullscreen 仅由用户主动切换的 isFullScreen 决定
-    val fullscreen = isVideo && isFullScreen
+    val isImage = mediaType == MediaType.IMAGE
+    val isPlaying = state == PlaybackState.PLAYING
+    val hasItem = currentItemId != null
 
-    val context = LocalContext.current
-    val activity = context.findActivity()
-    DisposableEffect(isFullScreen, isVideo, videoAspect) {
-        activity?.requestedOrientation = when {
-            !isVideo -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            isFullScreen && videoAspect >= 1f -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            isFullScreen && videoAspect in 0.001f..1f -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            // 视频非全屏：不锁方向，允许用户自由旋转
-            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-        onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-    }
-
-    // 视频比例首次确定后自动进入全屏（横屏视频→横向，竖屏视频→竖向）
-    LaunchedEffect(videoAspect, isVideo) {
-        if (isVideo && videoAspect > 0f && !isFullScreen && !userExitedFullscreen) {
-            isFullScreen = true
-        }
-    }
-
-    // 页面退出时暂停播放——驱动 ExoPlayerEngine onIsPlayingChanged(false) → stopProgress()
-    // 单例引擎继续持有 VM 退出后不再空跑 200ms progressJob 浪费 CPU
-    DisposableEffect(Unit) {
-        onDispose { if (state == PlaybackState.PLAYING) playerVm.pause() }
-    }
-
+    var fullScreenRequested by rememberSaveable(currentItemId) { mutableStateOf(false) }
+    val fullscreen = fullScreenRequested && isVideo
+    var controlsVisible by rememberSaveable { mutableStateOf(true) }
+    var interactionToken by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
     var modeMenuExpanded by remember { mutableStateOf(false) }
-    val snackbarHostState = remember { SnackbarHostState() }
+    var subtitlesVisible by remember { mutableStateOf(false) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var speedMenuExpanded by remember { mutableStateOf(false) }
+    val showControls = controlsVisible || !isPlaying || !isVideo
+    val snackbar = remember { SnackbarHostState() }
 
-    // 控制栏显隐（默认隐藏：点击视频框只切换控制栏，不误触播放/暂停按钮）
-    var controlsVisible by rememberSaveable { mutableStateOf(false) }
-    // U2：自动隐藏 token——每次用户交互（点视频区/点控制栏按钮）都自增，重置 3 秒计时
-    var controlsHideToken by remember { mutableStateOf(0) }
+    fun interact() { interactionToken++; controlsVisible = true }
+    fun back() { if (fullscreen) fullScreenRequested = false else navController.popBackStack() }
+    fun retry() { items.firstOrNull { it.id == currentItemId }?.let(playerVm::playItem) }
 
-    // #4：网络状态提示（断网/恢复各提示一次；首次进入不弹）
-    var wasOnline by remember { mutableStateOf(isOnline) }
-    LaunchedEffect(isOnline) {
-        if (isOnline != wasOnline) {
-            snackbarHostState.showSnackbar(if (isOnline) "网络已恢复" else "网络已断开")
-            wasOnline = isOnline
+    BackHandler(enabled = fullscreen) { fullScreenRequested = false }
+    val activity = LocalContext.current.findActivity()
+    DisposableEffect(activity, fullscreen, videoAspect) {
+        activity?.requestedOrientation = when {
+            !fullscreen -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            videoAspect in 0.001f..0.999f -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
+        onDispose { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
-    LaunchedEffect(items) {
-        // #3：currentItemId 不在新列表（被 replace 清掉/不在目标服务器）或首次进入都自动播第一项
-        if (items.isNotEmpty() && items.none { it.id == currentItemId }) {
-            playerVm.playItem(items.first())
-        }
-    }
-
-    // 切换到新视频时重置"用户已主动退出全屏"标记，允许新视频再次自动全屏
-    LaunchedEffect(currentItemId) {
-        userExitedFullscreen = false
-        isFullScreen = false
-        // videoAspect 回调到新值后会自动拉起全屏
-    }
-
     ImmersiveModeEffect(enabled = fullscreen)
+    // Playback belongs to the activity ViewModel. Leaving this destination must not pause audio.
+    LaunchedEffect(currentItemId) {
+        controlsVisible = true
+    }
+    LaunchedEffect(items, currentItemId) {
+        if (items.isNotEmpty() && items.none { it.id == currentItemId }) playerVm.playItem(items.first())
+    }
+    LaunchedEffect(showControls, interactionToken, isPlaying, isVideo, menuExpanded, modeMenuExpanded, subtitlesVisible, scrubbing, speedMenuExpanded) {
+        if (showControls && isPlaying && isVideo && !menuExpanded && !modeMenuExpanded &&
+            !subtitlesVisible && !scrubbing && !speedMenuExpanded) {
+            delay(4000)
+            controlsVisible = false
+        }
+    }
+    var previousOnline by remember { mutableStateOf(isOnline) }
+    LaunchedEffect(isOnline) {
+        if (isOnline != previousOnline) {
+            previousOnline = isOnline
+            snackbar.showSnackbar(if (isOnline) "网络已恢复" else "网络已断开，可继续播放本地媒体")
+        }
+    }
 
-    // ===== 视频区：PlayerSurface + 自定义控制层 + 手势层 =====
-    // 非全屏时尊重状态栏；全屏沉浸式时贴边铺满
-    val statusBarsTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .background(Color.Black)
-                .then(
-                    if (fullscreen) Modifier
-                    else Modifier.padding(top = statusBarsTop),
-                ),
-        ) {
-            if (isVideo && player != null) {
-                // 方案 C：PlayerSurface 直接绑定 ExoPlayer 实例（UI 直连引擎，不经 MediaSession）
-                // aspectRatio 适配：已知视频尺寸时按原始宽高比约束 Surface，避免拉伸变形
-                PlayerSurface(
-                    player = player,
-                    surfaceType = SURFACE_TYPE_SURFACE_VIEW,
-                    modifier = if (videoAspect > 0f) {
-                        Modifier
-                            .aspectRatio(videoAspect)
-                            .align(Alignment.Center)
-                    } else {
-                        Modifier.fillMaxSize()
-                    },
-                )
-
-                // 手势层（亮度/音量/快进退 + 点击切换控制栏）— 横竖屏统一启用（#18）
-                VideoGestureLayer(
-                    modifier = Modifier.fillMaxSize(),
-                    isVideo = true,
-                    // #17：控制栏可见时禁用拖拽（避免与进度条 Slider 争手），点击切换保留
-                    gesturesEnabled = !controlsVisible,
-                    // #9: 不再依赖外层 position 变量——直接同步读 StateFlow 当前值
-                    onSeekBy = { delta ->
-                        val cur = playerVm.position.value
-                        val dur = playerVm.duration.value
-                        playerVm.seekTo((cur + delta).coerceIn(0, dur.coerceAtLeast(1)))
-                    },
-                    onToggleControls = {
-                        controlsVisible = !controlsVisible
-                        if (controlsVisible) controlsHideToken++
-                    },
-                )
-
-                // 控制层（U1：去掉 clickable Box，改由 VGL 的 onToggleControls 驱动）
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = controlsVisible,
-                    enter = androidx.compose.animation.fadeIn(animationSpec = tween(220)) +
-                        androidx.compose.animation.slideInVertically(initialOffsetY = { it / 8 }, animationSpec = tween(220)),
-                    exit = androidx.compose.animation.fadeOut(animationSpec = tween(200)) +
-                        androidx.compose.animation.slideOutVertically(targetOffsetY = { -it / 8 }, animationSpec = tween(200)),
-                ) {
-                    PlayerControls(
-                        title = title,
-                        isPlaying = isPlaying,
-                        // #9：传入 State 而非值——position 变化只重组 PlayerControls 内部，不波及父级
-                        positionState = playerVm.position.collectAsStateWithLifecycle(),
-                        durationState = playerVm.duration.collectAsStateWithLifecycle(),
-                        currentSpeed = speed,
-                        speedOptions = playbackSpeeds,
-                        onSpeedSelected = { playerVm.setSpeed(it); controlsHideToken++ },
-                        onBack = { navController.popBackStack() },
-                        onTogglePlay = { playerVm.togglePlay(); controlsHideToken++ },
-                        // #10：拖动状态在 PlayerControls 内部——onSeekFinished 才回调真正 seek
-                        onSeekRequested = { playerVm.seekTo(it); controlsHideToken++ },
-                        onPrev = { playerVm.previous(); controlsHideToken++ },
-                        onNext = { playerVm.next(); controlsHideToken++ },
-                        onMore = { menuExpanded = true; controlsHideToken++ },
-                        onToggleFullscreen = {
-                            isFullScreen = !isFullScreen
-                            if (!isFullScreen) userExitedFullscreen = true
-                            controlsHideToken++
-                        },
-                        isFullscreen = fullscreen,
-                        moreMenuExpanded = menuExpanded,
-                        onMoreMenuDismiss = { menuExpanded = false },
-                        moreMenuContent = {
-                            DropdownMenuItem(
-                                text = { Text("模式") },
-                                onClick = { menuExpanded = false; modeMenuExpanded = true },
-                            )
-                        },
-                        modeMenuExpanded = modeMenuExpanded,
-                        onModeMenuDismiss = { modeMenuExpanded = false },
-                        modeMenuContent = {
-                            PlayMode.values().forEach { m ->
-                                DropdownMenuItem(
-                                    text = { Text("${modeLabel(m)}${if (mode == m) "  ✓" else ""}") },
-                                    onClick = { playerVm.setMode(m); modeMenuExpanded = false },
-                                )
-                            }
-                        },
-                    )
-                }
-
-                // U2：控制栏自动隐藏计时器——任何用户交互（token 变化）都重置 3 秒倒计时
-                // 菜单打开时暂停隐藏，避免菜单随控制栏一起消失
-                LaunchedEffect(controlsVisible, controlsHideToken, menuExpanded, modeMenuExpanded) {
-                    if (controlsVisible && !menuExpanded && !modeMenuExpanded) {
-                        delay(CONTROLS_AUTO_HIDE_MS)
-                        controlsVisible = false
-                    }
-                }
-            } else if (isVideo && player == null) {
-                // #24：区分 loading 与 error——prepare 失败时显示错误提示而非无限 loading
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (state == PlaybackState.ERROR) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                Icons.Filled.Error,
-                                "播放失败",
-                                modifier = Modifier.size(48.dp),
-                                tint = Color.White.copy(alpha = 0.5f),
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text("播放失败", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "请检查网络或文件是否存在",
-                                color = Color.White.copy(alpha = 0.6f),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+    Box(Modifier.fillMaxSize().background(PlayerBackground)) {
+        Column(Modifier.fillMaxSize()) {
+            Box(
+                Modifier.fillMaxWidth().weight(if (fullscreen) 1f else .48f).clipToBounds()
+                    .background(Color.Black),
+            ) {
+                when {
+                    isVideo && player != null -> {
+                        // Fit within both available axes, including tall videos on landscape screens.
+                        BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
+                            val ratio = videoAspect.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)
+                            val availableRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else ratio
+                            val fitted = if (ratio >= availableRatio)
+                                Modifier.fillMaxWidth().aspectRatio(ratio)
+                            else Modifier.fillMaxHeight().aspectRatio(ratio, matchHeightConstraintsFirst = true)
+                            PlayerSurface(player = player, surfaceType = SURFACE_TYPE_SURFACE_VIEW, modifier = fitted)
                         }
-                    } else {
-                        CircularProgressIndicator(color = Color.White)
-                    }
-                }
-            } else if (mediaType == MediaType.IMAGE) {
-                // 图片查看：直接展示解码后的 Bitmap；点击切换顶部信息栏（#16），不直接退出
-                val imageBitmap by playerVm.imageBitmap.collectAsStateWithLifecycle()
-                val bmp = imageBitmap
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = title,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clickable(
-                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                    indication = null,
-                                ) {
-                                    controlsVisible = !controlsVisible
-                                    if (controlsVisible) controlsHideToken++
-                                },
+                        VideoGestureLayer(
+                            modifier = Modifier.fillMaxSize(), isVideo = true,
+                            gesturesEnabled = !showControls,
+                            onSeekBy = { delta ->
+                                val duration = playerVm.duration.value
+                                if (duration > 0) playerVm.seekTo((playerVm.position.value + delta).coerceIn(0L, duration))
+                            },
+                            onToggleControls = { controlsVisible = !showControls; interactionToken++ },
                         )
-                    } else if (state == PlaybackState.ERROR) {
-                        // 图片加载失败：显示错误提示而非无限 loading
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                Icons.Filled.Error,
-                                "加载失败",
-                                modifier = Modifier.size(48.dp),
-                                tint = Color.White.copy(alpha = 0.5f),
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text("图片加载失败", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "请检查网络或文件是否存在",
-                                color = Color.White.copy(alpha = 0.6f),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    } else {
-                        CircularProgressIndicator(color = Color.White)
                     }
-                    // 图片顶部信息栏（返回 + 标题），复用控制栏显隐状态
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = controlsVisible,
-                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                        enter = androidx.compose.animation.fadeIn(animationSpec = tween(220)) +
-                            androidx.compose.animation.slideInVertically(initialOffsetY = { -it / 6 }, animationSpec = tween(220)),
-                        exit = androidx.compose.animation.fadeOut(animationSpec = tween(200)) +
-                            androidx.compose.animation.slideOutVertically(targetOffsetY = { -it / 6 }, animationSpec = tween(200)),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color.Black.copy(alpha = 0.4f))
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    isImage && imageBitmap != null -> Image(
+                        bitmap = imageBitmap!!.asImageBitmap(), contentDescription = title,
+                        modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+                    )
+                    hasItem && !isVideo && !isImage -> {
+                        Box(
+                            Modifier.fillMaxSize().background(
+                                Brush.radialGradient(listOf(Color(0xFF234641), Color(0xFF101C2C), PlayerBackground)),
+                            ), contentAlignment = Alignment.Center,
                         ) {
-                            IconButton(onClick = { navController.popBackStack() }) {
-                                Icon(Icons.Filled.ArrowBack, "返回", tint = Color.White)
-                            }
-                            Text(
-                                text = title.ifEmpty { "未选择媒体" },
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            // 图片顶栏更多菜单：锚定在按钮处弹出
-                            Box {
-                                IconButton(
-                                    onClick = {
-                                        menuExpanded = true
-                                        controlsHideToken++
-                                    },
-                                ) {
-                                    Icon(Icons.Filled.MoreVert, "更多", tint = Color.White)
-                                }
-                                DropdownMenu(
-                                    expanded = menuExpanded,
-                                    onDismissRequest = { menuExpanded = false },
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("模式") },
-                                        onClick = { menuExpanded = false; modeMenuExpanded = true },
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = modeMenuExpanded,
-                                    onDismissRequest = { modeMenuExpanded = false },
-                                ) {
-                                    PlayMode.values().forEach { m ->
-                                        DropdownMenuItem(
-                                            text = { Text("${modeLabel(m)}${if (mode == m) "  ✓" else ""}") },
-                                            onClick = { playerVm.setMode(m); modeMenuExpanded = false },
-                                        )
-                                    }
-                                }
-                            }
+                            Icon(Icons.Default.GraphicEq, null, Modifier.size(150.dp), tint = PlayerAccent.copy(alpha = .2f))
                         }
                     }
                 }
-            } else if (!isVideo && currentItemId != null) {
-                // A5：音频模式也显示标题 + 播放按钮；左右滑动切上一首/下一首（#23）
-                val density = LocalDensity.current
-                var dragAccum by remember { mutableStateOf(0f) }
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { dragAccum = 0f },
-                                onHorizontalDrag = { _, dragAmount ->
-                                    dragAccum += dragAmount
-                                    val threshold = with(density) { 80.dp.toPx() }
-                                    if (dragAccum > threshold) {
-                                        playerVm.next()
-                                        dragAccum = 0f
-                                    } else if (dragAccum < -threshold) {
-                                        playerVm.previous()
-                                        dragAccum = 0f
-                                    }
-                                },
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
+
+                // Fade + a short rise instead of a hard cut. The 4s auto-hide timer above is
+                // untouched: it still owns `controlsVisible`, this only animates the result.
+                // 必须写全限定名：这里在 BoxScope 里，隐式接收者会优先命中 ColumnScope 的同名
+                // 扩展函数，而它要求 ColumnScope 接收者，直接调用会编译失败。
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showControls,
+                    modifier = Modifier.fillMaxSize(),
+                    enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it / 16 },
+                    exit = fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                        slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { -it / 16 },
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Filled.AudioFile, "音频", modifier = Modifier.size(100.dp), tint = Color.White.copy(alpha = 0.25f))
-                        Spacer(Modifier.height(16.dp))
-                        Text(title.ifEmpty { "未选择媒体" }, color = Color.White, style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(16.dp))
-                        IconButton(
-                            onClick = { playerVm.togglePlay() },
-                            modifier = Modifier.size(72.dp),
-                        ) {
-                            Icon(
-                                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                "播放",
-                                modifier = Modifier.size(48.dp),
-                                tint = Color.White,
-                            )
-                        }
-                        // 音频进度条（#9/#10：独立组件，内部订阅 position/duration，避免父级重组）
-                        AudioProgressBar(
+                    key(currentItemId) {
+                        PlayerControls(
+                            title = title, isPlaying = isPlaying,
                             positionState = playerVm.position.collectAsStateWithLifecycle(),
                             durationState = playerVm.duration.collectAsStateWithLifecycle(),
-                            onSeekRequested = { playerVm.seekTo(it) },
-                        )
-                    }
-                }
-            } else {
-                // #3：尚未确定媒体类型（初始帧）/ 引擎未就绪——显示 loading，避免闪现音频占位图标
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color.White)
-                }
-            }
-        }
-
-        // A4：横屏时隐藏下半部信息区
-        if (!fullscreen) {
-            Column(
-                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Spacing.lg, vertical = Spacing.md),
-                verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { navController.popBackStack() }) { Icon(Icons.Filled.ArrowBack, "返回") }
-                    Text(title.ifEmpty { "未选择媒体" }, style = MaterialTheme.typography.titleLarge)
-                    // #20：菜单统一由根级 DropdownMenu 承接（横屏全屏时也可用）
-                    IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Filled.MoreVert, "更多") }
-                }
-                Text(stateLabel(state), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-                SectionCard(title = "模式") {
-                    Row(
-                        Modifier.padding(Spacing.md),
-                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                    ) {
-                        PlayMode.values().forEach { m ->
-                            FilterChip(selected = mode == m, onClick = { playerVm.setMode(m) }, label = { Text(modeLabel(m)) })
-                        }
-                    }
-                }
-
-                SectionCard(title = "播放列表") {
-                    if (items.isEmpty()) {
-                        Text(
-                            "播放列表为空",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(Spacing.md),
-                        )
-                    } else {
-                        Column(
-                            Modifier.padding(vertical = Spacing.xs),
-                            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-                        ) {
-                            items.forEach { item ->
-                                val isCurrent = item.id == currentItemId
-                                MediaCard(
-                                    selected = isCurrent,
-                                    onClick = { playerVm.playItem(item) },
-                                    onLongClick = { playlistVm.removeItem(item.id) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(
-                                        when (item.mediaType) {
-                                            MediaType.VIDEO -> Icons.Filled.VideoLibrary
-                                            MediaType.AUDIO -> Icons.Filled.AudioFile
-                                            MediaType.IMAGE -> Icons.Filled.Photo
-                                            MediaType.OTHER -> Icons.Filled.VideoLibrary
-                                        },
-                                        null,
-                                        tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            currentSpeed = speed,
+                            onBack = { back() }, onTogglePlay = { playerVm.togglePlay() },
+                            onSeekRequested = playerVm::seekTo,
+                            onPrev = playerVm::previous, onNext = playerVm::next,
+                            onMore = { menuExpanded = true }, onSpeedSelected = playerVm::setSpeed,
+                            onToggleFullscreen = { fullScreenRequested = !fullscreen },
+                            isFullscreen = fullscreen,
+                            moreMenuExpanded = menuExpanded, onMoreMenuDismiss = { menuExpanded = false; interact() },
+                            moreMenuContent = {
+                                DropdownMenuItem(text = { Text("播放模式") }, onClick = { menuExpanded = false; modeMenuExpanded = true })
+                                if (isVideo) DropdownMenuItem(text = { Text("字幕") },
+                                    onClick = { menuExpanded = false; subtitlesVisible = true })
+                                if (!isImage && hasItem) DropdownMenuItem(text = { Text("从头播放") },
+                                    onClick = { menuExpanded = false; playerVm.clearProgressAndRestart(); interact() })
+                                if (hasItem) DropdownMenuItem(text = { Text("重新加载") },
+                                    onClick = { menuExpanded = false; retry(); interact() })
+                            },
+                            modeMenuExpanded = modeMenuExpanded,
+                            onModeMenuDismiss = { modeMenuExpanded = false; interact() },
+                            modeMenuContent = {
+                                PlayMode.values().forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(modeLabel(option) + if (mode == option) "  ✓" else "") },
+                                        onClick = { playerVm.setMode(option); modeMenuExpanded = false; interact() },
                                     )
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            item.name,
-                                            color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer
-                                                else MaterialTheme.colorScheme.onSurface,
-                                            fontWeight = if (isCurrent) FontWeight.Medium else null,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (isCurrent && isPlaying) {
-                                        Icon(Icons.Filled.PlayArrow, "正在播放", tint = MaterialTheme.colorScheme.primary)
-                                    }
                                 }
+                            },
+                            showTransport = hasItem && !isImage && state != PlaybackState.ERROR,
+                            showFullscreen = isVideo,
+                            showNavigation = hasItem && state != PlaybackState.ERROR,
+                            onInteraction = { interact() },
+                            onScrubbingChanged = { scrubbing = it },
+                            onSpeedMenuVisibilityChanged = { speedMenuExpanded = it },
+                        )
+                    }
+                }
+                if (!hasItem || state == PlaybackState.ERROR) {
+                    Box(
+                        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+                            .padding(start = 16.dp, end = 16.dp, top = 52.dp, bottom = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(20.dp))
+                                .background(PlayerPanel).verticalScroll(rememberScrollState()).padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(if (hasItem) Icons.Default.ErrorOutline else Icons.Default.PlaylistPlay,
+                                null, Modifier.size(28.dp), tint = PlayerAccent)
+                            Spacer(Modifier.height(8.dp))
+                            Text(if (hasItem) "媒体加载失败" else "播放队列为空", color = Color.White,
+                                style = MaterialTheme.typography.titleMedium)
+                            Text(if (hasItem) "请检查网络、访问权限或文件格式" else "从文件浏览器添加视频、音乐或图片",
+                                color = Color.White.copy(alpha = .65f), style = MaterialTheme.typography.bodySmall)
+                            if (hasItem && items.any { it.id == currentItemId }) {
+                                TextButton(onClick = { retry() }) { Text("重试", color = PlayerAccent) }
                             }
                         }
                     }
+                } else if (state == PlaybackState.PREPARING ||
+                    (isVideo && player == null) || (isImage && imageBitmap == null)) {
+                    CircularProgressIndicator(
+                        Modifier.align(Alignment.Center).size(32.dp), color = PlayerAccent, strokeWidth = 3.dp,
+                    )
                 }
-                Spacer(Modifier.height(Spacing.lg))
+            }
+
+            if (!fullscreen) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(.52f),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item(key = "heading") {
+                        Column {
+                            Text("正在播放", color = PlayerAccent, style = MaterialTheme.typography.labelMedium)
+                            Spacer(Modifier.height(6.dp))
+                            Text(title.ifBlank { "准备好下一场放映" }, color = Color.White,
+                                style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(6.dp))
+                            Text(stateLabel(state) + " · " + if (isImage) "图片预览" else "Media3 · ${speed}×",
+                                color = Color.White.copy(alpha = .55f), style = MaterialTheme.typography.bodySmall)
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                PlayMode.values().forEach { option ->
+                                    FilterChip(
+                                        selected = mode == option, onClick = { playerVm.setMode(option) },
+                                        label = { Text(modeLabel(option)) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            labelColor = Color.White.copy(alpha = .7f),
+                                            selectedContainerColor = PlayerAccent.copy(alpha = .15f), selectedLabelColor = PlayerAccent,
+                                        ),
+                                    )
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("播放队列", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                                Text("${items.size} 项", color = Color.White.copy(alpha = .5f), style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                    if (items.isEmpty()) item(key = "empty") {
+                        Text("添加媒体后会显示在这里", color = Color.White.copy(alpha = .5f), modifier = Modifier.padding(vertical = 16.dp))
+                    }
+                    itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+                        val selected = item.id == currentItemId
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                                .background(if (selected) PlayerAccent.copy(alpha = .12f) else PlayerPanel)
+                                .combinedClickable(onClick = { playerVm.playItem(item) },
+                                    onLongClick = { playlistVm.removeItem(item.id) }, onLongClickLabel = "从播放队列移除")
+                                .padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                when (item.mediaType) {
+                                    MediaType.IMAGE -> Icons.Default.Photo
+                                    MediaType.AUDIO -> Icons.Default.MusicNote
+                                    else -> Icons.Default.Movie
+                                }, null, tint = if (selected) PlayerAccent else Color.White.copy(alpha = .45f),
+                            )
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text(item.name, color = if (selected) PlayerAccent else Color.White,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                Text(if (selected) stateLabel(state) else "第 ${index + 1} 项",
+                                    color = Color.White.copy(alpha = .4f), style = MaterialTheme.typography.labelSmall)
+                            }
+                            IconButton(onClick = { playlistVm.removeItem(item.id) }) {
+                                Icon(Icons.Default.Close, "移除 ${item.name}", tint = Color.White.copy(alpha = .5f))
+                            }
+                        }
+                    }
+                    item(key = "navigationInset") { Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.safeDrawing)) }
+                }
             }
         }
-        // P6-2：SnackbarHost 仅在非全屏时显示，避免全屏沉浸式时 snackbar 破坏体验
-        if (!fullscreen) {
-            SnackbarHost(snackbarHostState)
-        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing))
     }
-
-    // 菜单已内嵌到 PlayerControls（视频）与图片顶栏（图片）的触发按钮处，锚定弹出
+    if (subtitlesVisible) {
+        SubtitleDialog(player = player, onDismiss = { subtitlesVisible = false; interact() })
+    }
 }
 
-/**
- * #9/#10：音频模式竖屏进度条——独立 Composable，内部订阅 position/duration + seekPosition。
- * 父级 PlayerScreen 不再订阅 position，避免 200ms 进度回调触发整体重组。
- */
 @Composable
-private fun AudioProgressBar(
-    positionState: androidx.compose.runtime.State<Long>,
-    durationState: androidx.compose.runtime.State<Long>,
-    onSeekRequested: (Long) -> Unit,
-) {
-    var seekPosition by remember { mutableStateOf<Long?>(null) }
-    val position = positionState.value
-    val duration = durationState.value
-    val displayPos = seekPosition ?: position
-
-    if (duration > 0) {
-        Slider(
-            value = (displayPos.toFloat() / duration).coerceIn(0f, 1f),
-            onValueChange = { ratio -> seekPosition = (ratio * duration).toLong() },
-            onValueChangeFinished = {
-                val final = seekPosition ?: position
-                seekPosition = null
-                onSeekRequested(final)
-            },
-            valueRange = 0f..1f,
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = Color.White.copy(alpha = 0.9f),
-                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
-            ),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp),
-        )
-        Text(
-            "${formatDuration(displayPos)} / ${formatDuration(duration)}",
-            color = Color.White.copy(alpha = 0.85f),
-            style = MaterialTheme.typography.labelSmall,
-        )
-    } else {
-        // duration 尚未知（刚 prepare）：显示不可拖动的占位条
-        Slider(
-            value = 0f,
-            onValueChange = {},
-            enabled = false,
-            valueRange = 0f..1f,
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White.copy(alpha = 0.3f),
-                activeTrackColor = Color.White.copy(alpha = 0.2f),
-                inactiveTrackColor = Color.White.copy(alpha = 0.15f),
-            ),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp),
-        )
-    }
+private fun SubtitleDialog(player: Player?, onDismiss: () -> Unit) {
+    val textGroups = player?.currentTracks?.groups?.filter { it.type == C.TRACK_TYPE_TEXT }.orEmpty()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("字幕") },
+        text = {
+            LazyColumn {
+                item {
+                    TextButton(onClick = {
+                        player?.let {
+                            it.trackSelectionParameters = it.trackSelectionParameters.buildUpon()
+                                .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+                        }
+                        onDismiss()
+                    }) { Text("自动选择") }
+                    TextButton(onClick = {
+                        player?.let {
+                            it.trackSelectionParameters = it.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                        }
+                        onDismiss()
+                    }) { Text("关闭字幕") }
+                }
+                if (textGroups.isEmpty()) item { Text("当前媒体没有可用的内嵌字幕", style = MaterialTheme.typography.bodySmall) }
+                textGroups.forEach { group ->
+                    items(group.length) { index ->
+                        val format = group.getTrackFormat(index)
+                        val supported = group.isTrackSupported(index)
+                        TextButton(
+                            enabled = supported,
+                            onClick = {
+                                player?.let {
+                                    it.trackSelectionParameters = it.trackSelectionParameters.buildUpon()
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index)).build()
+                                }
+                                onDismiss()
+                            },
+                        ) {
+                            Text((format.label ?: format.language ?: "字幕 ${index + 1}") +
+                                if (!supported) "（设备不支持）" else if (group.isTrackSelected(index)) "  ✓" else "")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
 }

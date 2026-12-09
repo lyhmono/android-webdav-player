@@ -25,6 +25,9 @@ import javax.inject.Singleton
 /**
  * 浏览仓库实现（§6 T06）。
  * 真相源 = Room；大目录用 Paging3（§1.3）。
+ *
+ * 每个操作使用 [WebDavClient.connect] 返回的服务器会话句柄。
+ * connect 不发网络探测，避免旧实现在配置/信任缓存未命中时额外发送一次 PROPFIND。
  */
 @Singleton
 class BrowseRepositoryImpl @Inject constructor(
@@ -44,9 +47,9 @@ class BrowseRepositoryImpl @Inject constructor(
 
     override suspend fun refreshDirectory(serverId: String, path: String) = withContext(Dispatchers.IO) {
         val cfg = serverRepository.getById(serverId) ?: return@withContext
-        webDavClient.connect(cfg)
+        val session = webDavClient.connect(cfg)
         val norm = WebDavPath.normalize(path)
-        val files = webDavClient.listDirectory(norm, 1)
+        val files = session.listDirectory(norm, 1)
         remoteFileDao.clearDirectory(serverId, norm)
         remoteFileDao.upsertAll(files.map { it.toEntity() })
         // 记录本次成功刷新的时间戳，供 TTL 条件刷新判断（§1.3 优化）。
@@ -97,16 +100,14 @@ class BrowseRepositoryImpl @Inject constructor(
     override suspend fun listDirectory(serverId: String, path: String): List<RemoteFile> =
         withContext(Dispatchers.IO) {
             val cfg = serverRepository.getById(serverId) ?: return@withContext emptyList()
-            webDavClient.connect(cfg)
-            webDavClient.listDirectory(WebDavPath.normalize(path), 1)
+            webDavClient.connect(cfg).listDirectory(WebDavPath.normalize(path), 1)
         }
 
     override suspend fun rename(serverId: String, fromPath: String, toName: String) =
         withContext(Dispatchers.IO) {
             val cfg = serverRepository.getById(serverId)
                 ?: throw IllegalStateException("server not found: $serverId")
-            webDavClient.connect(cfg)
-            webDavClient.rename(WebDavPath.normalize(fromPath), toName)
+            webDavClient.connect(cfg).rename(WebDavPath.normalize(fromPath), toName)
             // 一致性：改名发生在同一父目录，使其缓存失效以便下次刷新反映新名称。
             invalidateDirectory(serverId, WebDavPath.parentOf(fromPath))
         }
@@ -116,7 +117,7 @@ class BrowseRepositoryImpl @Inject constructor(
             val cfg = serverRepository.getById(serverId)
                 ?: throw IllegalStateException("server not found: $serverId")
             webDavClient.connect(cfg)
-            webDavClient.move(WebDavPath.normalize(fromPath), WebDavPath.normalize(toPath))
+                .move(WebDavPath.normalize(fromPath), WebDavPath.normalize(toPath))
             // 一致性：源目录（文件移出）与目标目录（文件移入）均需失效。
             invalidateDirectory(serverId, WebDavPath.parentOf(fromPath))
             invalidateDirectory(serverId, WebDavPath.parentOf(toPath))
@@ -125,8 +126,7 @@ class BrowseRepositoryImpl @Inject constructor(
     override suspend fun delete(serverId: String, path: String) = withContext(Dispatchers.IO) {
         val cfg = serverRepository.getById(serverId)
             ?: throw IllegalStateException("server not found: $serverId")
-        webDavClient.connect(cfg)
-        webDavClient.delete(WebDavPath.normalize(path))
+        webDavClient.connect(cfg).delete(WebDavPath.normalize(path))
         // 一致性：被删条目的父目录需失效。
         invalidateDirectory(serverId, WebDavPath.parentOf(path))
     }
@@ -139,8 +139,7 @@ class BrowseRepositoryImpl @Inject constructor(
     ) = withContext(Dispatchers.IO) {
         val cfg = serverRepository.getById(serverId)
             ?: throw IllegalStateException("server not found: $serverId")
-        webDavClient.connect(cfg)
-        webDavClient.upload(WebDavPath.normalize(path), source, size)
+        webDavClient.connect(cfg).upload(WebDavPath.normalize(path), source, size)
         // 一致性：上传落地的父目录需失效。
         invalidateDirectory(serverId, WebDavPath.parentOf(path))
     }

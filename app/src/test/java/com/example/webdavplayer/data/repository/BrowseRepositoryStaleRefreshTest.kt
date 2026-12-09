@@ -8,6 +8,7 @@ import com.example.webdavplayer.data.local.dao.RemoteFileDao
 import com.example.webdavplayer.data.local.entity.DirectoryMetaEntity
 import com.example.webdavplayer.data.local.entity.RemoteFileEntity
 import com.example.webdavplayer.data.remote.WebDavClient
+import com.example.webdavplayer.data.remote.WebDavSession
 import com.example.webdavplayer.domain.model.AuthType
 import com.example.webdavplayer.domain.model.MediaType
 import com.example.webdavplayer.domain.model.RemoteFile
@@ -106,20 +107,30 @@ class BrowseRepositoryStaleRefreshTest {
         var listDirectoryCallCount = 0
         var listDirectoryResult: List<RemoteFile> = emptyList()
 
-        override suspend fun connect(config: ServerConfig) = Unit
-        override suspend fun listDirectory(path: String, depth: Int): List<RemoteFile> {
-            listDirectoryCallCount++
-            return listDirectoryResult
+        override suspend fun connect(config: ServerConfig): WebDavSession = session
+
+        override suspend fun verify(config: ServerConfig) = Unit
+
+        private val session = object : WebDavSession {
+            override val serverId: String = "s1"
+            override val config: ServerConfig =
+                ServerConfig("s1", "n", "https://x", "u", "p", AuthType.BASIC, false, 0)
+
+            override suspend fun listDirectory(path: String, depth: Int): List<RemoteFile> {
+                listDirectoryCallCount++
+                return listDirectoryResult
+            }
+
+            override suspend fun openStream(path: String): Source =
+                throw UnsupportedOperationException("not used in browse test")
+
+            override suspend fun upload(path: String, source: Source, size: Long?) = Unit
+            override suspend fun rename(from: String, to: String) = Unit
+            override suspend fun move(from: String, to: String) = Unit
+            override suspend fun delete(path: String) = Unit
+            override fun httpClient(): OkHttpClient = OkHttpClient()
+            override fun streamingHttpClient(): OkHttpClient = OkHttpClient()
         }
-
-        override suspend fun openStream(path: String): Source =
-            throw UnsupportedOperationException("not used in browse test")
-
-        override suspend fun upload(path: String, source: Source, size: Long?) = Unit
-        override suspend fun rename(from: String, to: String) = Unit
-        override suspend fun move(from: String, to: String) = Unit
-        override suspend fun delete(path: String) = Unit
-        override fun getOkHttpClient(): OkHttpClient = OkHttpClient()
     }
 
     private class FakeServerRepository : ServerRepository {

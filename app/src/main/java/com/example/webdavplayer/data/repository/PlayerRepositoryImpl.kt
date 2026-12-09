@@ -1,33 +1,42 @@
 package com.example.webdavplayer.data.repository
 
 import android.content.Context
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.example.webdavplayer.data.player.ExoPlayerEngine
+import com.example.webdavplayer.data.player.PlaybackSession
 import com.example.webdavplayer.data.player.PlayerEngineFactory
 import com.example.webdavplayer.data.remote.WebDavClient
 import com.example.webdavplayer.domain.model.EngineListener
 import com.example.webdavplayer.domain.model.EngineType
+import com.example.webdavplayer.domain.model.MediaType
 import com.example.webdavplayer.domain.model.PlayableMedia
-import dagger.hilt.android.qualifiers.ApplicationContext
+import com.example.webdavplayer.domain.model.PlaybackPreferences
 import com.example.webdavplayer.domain.model.PlaybackState
-import com.example.webdavplayer.domain.player.PlayerEngine
 import com.example.webdavplayer.domain.repository.PlayerRepository
 import com.example.webdavplayer.domain.repository.ServerRepository
 import com.example.webdavplayer.domain.repository.SettingsRepository
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * 播放控制仓库实现（§6 T09）。
- *
- * 持有当前 [PlayerEngine]；应用内切换内核 = `release()` 旧 + `Factory.create()` 新
- * + `prepare()` 当前媒体（§1.2）。内核无状态记忆，进度/列表由上层持有。
- *
- * 视频渲染由 media3-ui-compose PlayerSurface 直接绑定 [getPlayer] 返回的 ExoPlayer（方案 C），
- * 本仓库不再管理 Surface 生命周期。
- */
+/** 单例播放所有者：播放器操作在主线程，挂起的连接/偏好操作用锁和代次隔离。 */
+@UnstableApi
 @Singleton
 class PlayerRepositoryImpl @Inject constructor(
     private val webDavClient: WebDavClient,
@@ -36,87 +45,137 @@ class PlayerRepositoryImpl @Inject constructor(
     private val playerEngineFactory: PlayerEngineFactory,
     @ApplicationContext private val context: Context,
 ) : PlayerRepository {
-
-    @Volatile
-    private var engine: PlayerEngine? = null
-    @Volatile
-    private var currentMedia: PlayableMedia? = null
-    @Volatile
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+    private val mutex = Mutex()
+    private val requestGeneration = AtomicLong()
+    private val player = MutableStateFlow<Player?>(null)
+    private val speed = MutableStateFlow(1f)
     private var listener: EngineListener? = null
-    /** 当前倍速（播放偏好，跨曲目 / 跨内核重建后重放）。可能从非主线程设置，需保证可见性。 */
-    @Volatile
-    private var currentSpeed: Float = 1.0f
+    // 绑定到当前媒体；本地播放不读取连接状态，重配置也不借用浏览页后续切换的客户端。
+    private var playbackHttpClient: OkHttpClient? = null
+    private val session = PlaybackSession(
+        createEngine = { preferences ->
+            playerEngineFactory.create(preferences.engineType, context, preferences).also { engine ->
+                playbackHttpClient?.let { client -> (engine as? ExoPlayerEngine)?.setOkHttpClient(client) }
+            }
+        },
+        onEngineChanged = { engine -> player.value = engine?.getPlayer() },
+    )
 
-    override fun getEngineType(): EngineType = settingsRepository.getEngineType()
-
-    override suspend fun setEngineType(type: EngineType) = withContext(Dispatchers.Main) {
-        if (engine != null && settingsRepository.getEngineType() == type) return@withContext
-        settingsRepository.setEngineType(type)
-        val media = currentMedia ?: return@withContext
-        val wasPlaying = engine?.getState() == PlaybackState.PLAYING
-        engine?.release()
-        engine = playerEngineFactory.create(type, context)
-        listener?.let { engine!!.setListener(it) }
-        connectFor(media)
-        // ExoPlayer 内核需要注入共享 OkHttp（含自签信任 + 鉴权）；
-        // VLC 内核使用 libVLC 自建网络栈，不需要也不支持此注入。
-        (engine as? ExoPlayerEngine)?.setOkHttpClient(webDavClient.getOkHttpClient())
-        engine!!.prepare(media)
-        engine!!.setSpeed(currentSpeed)
-        if (wasPlaying) engine!!.play()
-    }
-
-    override suspend fun prepare(media: PlayableMedia) = withContext(Dispatchers.Main) {
-        currentMedia = media
-        if (engine == null) {
-            engine = playerEngineFactory.create(settingsRepository.getEngineType(), context)
+    init {
+        scope.launch {
+            try {
+                settingsRepository.observePlaybackPreferences().collect { preferences ->
+                    mutex.withLock {
+                        try {
+                            session.reconfigure(preferences)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // 会话已发出 ERROR；等用户显式重试，绝不循环重建。
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                notifyError(error)
+            }
         }
-        listener?.let { engine!!.setListener(it) }
-        connectFor(media)
-        // ExoPlayer 内核需要注入共享 OkHttp；VLC 自建网络栈无需此注入。
-        (engine as? ExoPlayerEngine)?.setOkHttpClient(webDavClient.getOkHttpClient())
-        engine!!.prepare(media)
-        engine!!.setSpeed(currentSpeed)
     }
 
-    override fun play() {
-        engine?.play()
+    override fun observePlaybackPreferences() = settingsRepository.observePlaybackPreferences()
+    override fun observePlayer() = player.asStateFlow()
+    override fun observeSpeed() = speed.asStateFlow()
+    override fun getPlayWhenReady(): Boolean = session.playWhenReady
+    override fun getEngineType(): EngineType = EngineType.MEDIA3
+
+    override suspend fun setPlaybackPreferences(preferences: PlaybackPreferences) = withContext(Dispatchers.Main.immediate) {
+        mutex.withLock {
+            settingsRepository.setPlaybackPreferences(preferences)
+            currentCoroutineContext().ensureActive()
+            session.reconfigure(preferences)
+        }
     }
 
-    override fun pause() {
-        engine?.pause()
+    override suspend fun setEngineType(type: EngineType) {
+        setPlaybackPreferences(settingsRepository.getPlaybackPreferences().copy(engineType = type))
     }
 
-    override fun seekTo(positionMs: Long) {
-        engine?.seekTo(positionMs)
+    override suspend fun prepare(media: PlayableMedia) {
+        val generation = requestGeneration.incrementAndGet()
+        withContext(Dispatchers.Main.immediate) {
+            mutex.withLock {
+                currentCoroutineContext().ensureActive()
+                if (generation != requestGeneration.get()) throw CancellationException("播放请求已被替换")
+                var sessionPreparationStarted = false
+                try {
+                    val preferences = settingsRepository.getPlaybackPreferences()
+                    currentCoroutineContext().ensureActive()
+                    val httpClient = if (isRemote(media)) {
+                        val config = serverRepository.getById(media.serverId)
+                            ?: throw IllegalStateException("找不到服务器配置：${media.serverId}")
+                        // 取该服务器会话的「流式」客户端：读超时更宽松，大文件 seek 不会被
+                        // 误判超时中断；且会话绑定 serverId，不会借用其它服务器的凭据。
+                        webDavClient.connect(config).streamingHttpClient()
+                    } else null
+                    currentCoroutineContext().ensureActive()
+                    if (generation != requestGeneration.get()) throw CancellationException("播放请求已被替换")
+                    playbackHttpClient = httpClient
+                    // 远端图片仍需要对应服务器的认证客户端，只跳过音视频解码器。
+                    if (media.mediaType == MediaType.IMAGE) {
+                        session.release()
+                        return@withLock
+                    }
+                    sessionPreparationStarted = true
+                    session.prepare(media, preferences)
+                    speed.value = session.speed
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    // 会话准备异常已由 session 报告；连接错误也保留在同一状态快照中。
+                    if (!sessionPreparationStarted) session.fail(error)
+                    throw error
+                }
+            }
+        }
     }
+
+    override fun play() = session.play()
+    override fun pause() = session.pause()
+    override fun seekTo(positionMs: Long) = session.seekTo(positionMs)
 
     override fun setSpeed(speed: Float) {
-        currentSpeed = speed
-        engine?.setSpeed(speed)
+        session.setSpeed(speed)
+        this.speed.value = speed
     }
 
     override fun setListener(listener: EngineListener?) {
         this.listener = listener
-        engine?.setListener(listener)
+        session.setListener(listener)
     }
 
-    override fun getState(): PlaybackState = engine?.getState() ?: PlaybackState.IDLE
+    override fun clearListener(listener: EngineListener) {
+        if (this.listener === listener) this.listener = null
+        session.clearListener(listener)
+    }
 
-    override fun getCurrentPosition(): Long = engine?.getCurrentPosition() ?: 0L
-
-    override fun getDurationMs(): Long = engine?.getDurationMs() ?: 0L
-
-    override fun getPlayer(): androidx.media3.common.Player? = engine?.getPlayer()
+    override fun getState(): PlaybackState = session.getState()
+    override fun getCurrentPosition(): Long = session.engine?.getCurrentPosition() ?: 0L
+    override fun getDurationMs(): Long = session.engine?.getDurationMs() ?: 0L
+    override fun getPlayer(): Player? = player.value
 
     override fun release() {
-        engine?.release()
-        engine = null
+        requestGeneration.incrementAndGet()
+        playbackHttpClient = null
+        session.release()
     }
 
-    private suspend fun connectFor(media: PlayableMedia) {
-        val cfg = serverRepository.getById(media.serverId)
-            ?: throw IllegalStateException("找不到服务器配置：${media.serverId}")
-        webDavClient.connect(cfg)
+    private fun notifyError(error: Throwable) {
+        listener?.onStateChange(PlaybackState.ERROR)
+        listener?.onError(error)
     }
+
+    private fun isRemote(media: PlayableMedia): Boolean =
+        media.uri.startsWith("https://", true) || media.uri.startsWith("http://", true)
 }

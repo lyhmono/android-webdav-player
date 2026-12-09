@@ -51,6 +51,7 @@ abstract class RepositoryModule {
 
     @Binds
     @Singleton
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     abstract fun bindPlayerRepository(impl: PlayerRepositoryImpl): PlayerRepository
 
     @Binds

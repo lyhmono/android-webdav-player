@@ -8,6 +8,8 @@ on:
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
@@ -18,20 +20,37 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: 安装 Android SDK（cmdline-tools + platform-tools）
-        uses: android-actions/setup-android@v3
+      - name: 准备 Android SDK（使用 runner 预装版本）
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKM="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1)"
+          if [ -z "$SDKM" ] && command -v sdkmanager >/dev/null 2>&1; then
+            SDKM="$(command -v sdkmanager)"
+          fi
+          if [ -z "$SDKM" ]; then
+            echo "未找到 sdkmanager" >&2
+            exit 1
+          fi
+          echo "SDKMANAGER=$SDKM" >> "$GITHUB_ENV"
+          "$SDKM" --version
 
       - name: 接受 Android SDK 许可协议
-        run: yes | sdkmanager --licenses >/dev/null || true
+        run: yes | "$SDKMANAGER" --licenses >/dev/null || true
 
       - name: 安装编译所需平台与构建工具
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+        run: |
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: 配置 Gradle 缓存
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 验证测试和 Android 静态检查
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug
 
       - name: 构建 debug APK
-        uses: gradle/gradle-build-action@v3
-        with:
-          gradle-version: "8.6"
-          arguments: ":app:assembleDebug"
+        run: ./gradlew :app:assembleDebug
 
       - name: 创建 GitHub Release 并上传 APK
         uses: softprops/action-gh-release@v2

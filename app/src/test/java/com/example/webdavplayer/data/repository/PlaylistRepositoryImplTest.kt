@@ -149,6 +149,26 @@ class PlaylistRepositoryImplTest {
         assertEquals(emptyList<PlaylistItem>(), repo.observeItems().first { it.isEmpty() })
     }
 
+    @Test
+    fun downloadedItemSwitchesServerOnlyAfterReplacingItsQueue() = runBlocking {
+        repo.addItems(listOf(item("a1", "srvA"), item("old-b", "srvB")), replace = false)
+        val selected = item("downloaded-b", "srvB")
+        com.example.webdavplayer.domain.usecase.ReplacePlaybackQueueUseCase(repo, fakeSettings)(selected)
+        assertEquals("srvB", fakeSettings.getCurrentServerId())
+        assertEquals(listOf(selected), repo.observeItems().first())
+        assertTrue(fakeDao.items.any { it.id == "a1" })
+        assertFalse(fakeDao.items.any { it.id == "old-b" })
+    }
+
+    @Test
+    fun downloadedItemSelectsItsServerWhenNoServerWasSelected() = runBlocking {
+        fakeSettings.setCurrentServerId(null)
+        val selected = item("downloaded-b", "srvB")
+        com.example.webdavplayer.domain.usecase.ReplacePlaybackQueueUseCase(repo, fakeSettings)(selected)
+        assertEquals("srvB", fakeSettings.getCurrentServerId())
+        assertEquals(listOf(selected), repo.observeItems().first())
+    }
+
     // ===== Fakes =====
     private class FakePlaylistDao : PlaylistDao {
         val items = mutableListOf<PlaylistItemEntity>()

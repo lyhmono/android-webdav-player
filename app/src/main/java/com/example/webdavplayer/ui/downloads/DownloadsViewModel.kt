@@ -27,8 +27,21 @@ class DownloadsViewModel @Inject constructor(
     val downloadDir = settingsRepository.observeDownloadDir()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
+
+    fun consumeError() { _error.value = null }
+
     fun delete(id: String) {
-        viewModelScope.launch { cacheRepository.delete(id) }
+        viewModelScope.launch {
+            try {
+                cacheRepository.delete(id)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _error.value = "移除本地副本失败，请重试"
+            }
+        }
     }
 
     fun setDownloadDir(path: String?) {

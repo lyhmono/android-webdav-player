@@ -33,5 +33,7 @@ class ServerRepositoryImpl @Inject constructor(
     }
 
     override suspend fun connect(config: ServerConfig): Result<Unit> =
-        Result.runCatching { webDavClient.connect(config) }
+        // 用 verify 而不是 connect：connect 只构建会话（纯本地、不发网络请求），
+        // 配置页的「测试连接」必须真的探测一次服务器，才能发现超时 / 401 / 404 / 自签证书。
+        Result.runCatching { webDavClient.verify(config) }
 }

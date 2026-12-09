@@ -2,49 +2,34 @@
 
 package com.example.webdavplayer.ui.playlist
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.ui.input.pointer.pointerInput
-import kotlin.math.roundToInt
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.ClearAll
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DragHandle
-import androidx.compose.material.icons.filled.Equalizer
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.example.webdavplayer.domain.model.MediaType
@@ -52,225 +37,174 @@ import com.example.webdavplayer.domain.model.PlayMode
 import com.example.webdavplayer.domain.model.PlaybackState
 import com.example.webdavplayer.domain.model.PlaylistItem
 import com.example.webdavplayer.ui.common.MediaCard
-import com.example.webdavplayer.ui.common.SectionCard
 import com.example.webdavplayer.ui.common.modeLabel
 import com.example.webdavplayer.ui.player.PlayerViewModel
-import com.example.webdavplayer.ui.theme.Spacing
+import kotlin.math.abs
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlaylistScreen(
-    navController: NavHostController,
-    playerVm: PlayerViewModel,
-    playlistVm: PlaylistViewModel,
-) {
+fun PlaylistScreen(navController: NavHostController, playerVm: PlayerViewModel, playlistVm: PlaylistViewModel) {
     val items by playlistVm.items.collectAsStateWithLifecycle()
     val mode by playlistVm.mode.collectAsStateWithLifecycle()
     val currentItemId by playerVm.currentItemId.collectAsStateWithLifecycle()
     val playerState by playerVm.state.collectAsStateWithLifecycle()
-
+    val latestItems by rememberUpdatedState(items)
+    val listState = rememberLazyListState()
     var showClearConfirm by remember { mutableStateOf(false) }
+    var draggedId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableStateOf(0f) }
+    var dragStartCenter by remember { mutableStateOf(0f) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("播放列表") },
-                navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.Filled.ArrowBack, "返回")
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = { if (items.isNotEmpty()) showClearConfirm = true },
-                        enabled = items.isNotEmpty(),
-                    ) {
-                        Icon(Icons.Filled.ClearAll, "清空")
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(Spacing.lg),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(Spacing.md),
-        ) {
-            SectionCard(title = "播放模式") {
-                Row(
-                    Modifier.padding(Spacing.md),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                ) {
-                    PlayMode.values().forEach { m ->
-                        FilterChip(
-                            selected = mode == m,
-                            onClick = { playlistVm.setMode(m) },
-                            label = { Text(modeLabel(m)) },
-                        )
-                    }
+    fun finishDrag(commit: Boolean) {
+        val id = draggedId
+        if (commit && id != null) {
+            val from = latestItems.indexOfFirst { it.id == id }
+            val targetKey = listState.layoutInfo.visibleItemsInfo.minByOrNull {
+                abs(it.offset + it.size / 2f - (dragStartCenter + dragOffset))
+            }?.key
+            val to = latestItems.indexOfFirst { it.id == targetKey }
+            if (from >= 0 && to >= 0 && from != to) playlistVm.reorder(from, to)
+        }
+        draggedId = null
+        dragOffset = 0f
+    }
+
+    Scaffold(topBar = {
+        TopAppBar(
+            title = { Column {
+                Text("播放队列")
+                Text("${items.size} 个媒体 · ${modeLabel(mode)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } },
+            navigationIcon = { IconButton(onClick = { navController.popBackStack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
+            actions = { IconButton(onClick = { showClearConfirm = true }, enabled = items.isNotEmpty()) { Icon(Icons.Default.ClearAll, "清空队列") } },
+        )
+    }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PlayMode.values().forEach { candidate ->
+                    FilterChip(selected = mode == candidate, onClick = { playlistVm.setMode(candidate) }, label = { Text(modeLabel(candidate)) })
                 }
             }
-
-            if (items.isEmpty()) {
-                Column(
-                    Modifier.fillMaxWidth().weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text("播放列表为空", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "在浏览页长按目录可加入视频，或点击文件播放",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(Spacing.lg))
-                    Button(onClick = { navController.popBackStack() }) {
-                        Text("去浏览")
+            AnimatedContent(
+                targetState = items.isEmpty(),
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                transitionSpec = {
+                    fadeIn(tween(200, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(120, easing = FastOutSlowInEasing))
+                },
+                label = "playlistContent",
+            ) { isEmpty ->
+                if (isEmpty) {
+                    Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Icon(Icons.Default.QueueMusic, null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(20.dp))
+                        Text("下一部精彩，等你加入", style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Text("在媒体库中播放文件，或打开目录菜单，将其中的视频加入队列。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(24.dp))
+                        Button(onClick = { navController.navigate("servers") { popUpTo("servers") { inclusive = true }; launchSingleTop = true } }) { Text("前往媒体库") }
                     }
-                }
-            } else {
-                val listState = rememberLazyListState()
-                var dragFrom by remember { mutableStateOf<Int?>(null) }
-                var dragAccumulator by remember { mutableStateOf(0f) }
-
-                Box(Modifier.fillMaxWidth().weight(1f)) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-                    ) {
-                    itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
-                        val isCurrent = item.id == currentItemId
-                        PlaylistRow(
-                            item = item,
-                            isCurrent = isCurrent,
-                            isPlaying = isCurrent && playerState == PlaybackState.PLAYING,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .animateItemPlacement(),
-                            onClick = {
-                                playlistVm.playItem(item)
-                                navController.navigate("player")
-                            },
-                            onRemove = { playlistVm.removeItem(item.id) },
-                            dragModifier = Modifier.pointerInput(Unit) {
-                                detectDragGestures(
-                                    onDragStart = {
-                                        dragFrom = index
-                                        dragAccumulator = 0f
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("接下来播放", style = MaterialTheme.typography.titleSmall)
+                            Text("拖动手柄调整顺序", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+                                val isCurrent = item.id == currentItemId
+                                val isDragging = draggedId == item.id
+                                PlaylistRow(
+                                    item = item,
+                                    position = index + 1,
+                                    isCurrent = isCurrent,
+                                    isPlaying = isCurrent && playerState == PlaybackState.PLAYING,
+                                    canMoveUp = index > 0,
+                                    canMoveDown = index < items.lastIndex,
+                                    onMove = { offset ->
+                                        val from = latestItems.indexOfFirst { it.id == item.id }
+                                        val to = from + offset
+                                        if (from >= 0 && to in latestItems.indices) playlistVm.reorder(from, to)
                                     },
-                                    onDragEnd = {
-                                        val from = dragFrom ?: return@detectDragGestures
-                                        val avg = listState.layoutInfo.visibleItemsInfo
-                                            .firstOrNull()?.size?.toFloat() ?: 80f
-                                        val to = (from + (dragAccumulator / avg).roundToInt())
-                                            .coerceIn(0, items.lastIndex)
-                                        if (to != from) playlistVm.reorder(from, to)
-                                        dragFrom = null
-                                        dragAccumulator = 0f
-                                    },
-                                    onDragCancel = {
-                                        dragFrom = null
-                                        dragAccumulator = 0f
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        dragAccumulator += dragAmount.y
+                                    modifier = Modifier.fillMaxWidth().zIndex(if (isDragging) 1f else 0f).graphicsLayer {
+                                        translationY = if (isDragging) dragOffset else 0f
+                                        alpha = if (isDragging) 0.9f else 1f
+                                    }.animateItemPlacement(),
+                                    onClick = { playerVm.playItem(item); navController.navigate("player") },
+                                    onRemove = { playlistVm.removeItem(item.id) },
+                                    // Use stable identity and the latest list at both gesture boundaries.
+                                    // A pointerInput(Unit) closure would keep the original row index after reorder.
+                                    dragModifier = Modifier.pointerInput(item.id) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                draggedId = item.id
+                                                dragOffset = 0f
+                                                val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.id }
+                                                dragStartCenter = visible?.let { it.offset + it.size / 2f } ?: 0f
+                                            },
+                                            onDragEnd = { finishDrag(true) },
+                                            onDragCancel = { finishDrag(false) },
+                                            onDrag = { change, amount -> change.consume(); dragOffset += amount.y },
+                                        )
                                     },
                                 )
-                            },
-                        )
+                            }
+                        }
                     }
-                }
                 }
             }
         }
     }
 
-    if (showClearConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearConfirm = false },
-            title = { Text("清空播放列表") },
-            text = { Text("确定要清空当前播放列表吗？此操作不可撤销。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    playlistVm.clear()
-                    showClearConfirm = false
-                }) { Text("清空") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
-            },
-        )
-    }
+    if (showClearConfirm) AlertDialog(
+        onDismissRequest = { showClearConfirm = false },
+        title = { Text("清空播放队列？") },
+        text = { Text("将从队列移除全部 ${items.size} 个项目，媒体文件不会被删除。") },
+        confirmButton = { TextButton(onClick = { playlistVm.clear(); showClearConfirm = false }) { Text("清空", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = { showClearConfirm = false }) { Text("保留") } },
+    )
 }
 
 @Composable
 private fun PlaylistRow(
     item: PlaylistItem,
-    modifier: Modifier = Modifier,
-    isCurrent: Boolean = false,
-    isPlaying: Boolean = false,
+    position: Int,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onMove: (Int) -> Unit,
     onClick: () -> Unit,
     onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
     dragModifier: Modifier = Modifier,
 ) {
-    MediaCard(
-        selected = isCurrent,
-        onClick = onClick,
-        modifier = modifier,
-    ) {
-        if (isPlaying) {
-            Icon(
-                Icons.Filled.Equalizer,
-                contentDescription = "正在播放",
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        } else {
-            Icon(
-                when (item.mediaType) {
-                    MediaType.VIDEO -> Icons.Filled.VideoLibrary
-                    MediaType.AUDIO -> Icons.Filled.AudioFile
-                    MediaType.IMAGE -> Icons.Filled.Image
-                    MediaType.OTHER -> Icons.Filled.AudioFile
-                },
-                contentDescription = null,
-                tint = if (isCurrent) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    var menuExpanded by remember(item.id) { mutableStateOf(false) }
+    MediaCard(selected = isCurrent, onClick = onClick, modifier = modifier) {
+        Box(Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background(if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+            if (isPlaying) Icon(Icons.Default.Equalizer, "正在播放", tint = MaterialTheme.colorScheme.primary)
+            else Text(position.toString().padStart(2, '0'), style = MaterialTheme.typography.labelLarge, color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Column(Modifier.weight(1f)) {
-            Text(
-                item.name,
-                color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer
-                    else MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            )
-            Text(
-                when (item.mediaType) {
-                    MediaType.VIDEO -> "视频"
-                    MediaType.AUDIO -> "音频"
-                    MediaType.IMAGE -> "图片"
-                    MediaType.OTHER -> "其他"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(item.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text((if (isCurrent) "当前项目 · " else "") + when (item.mediaType) { MediaType.VIDEO -> "视频"; MediaType.AUDIO -> "音频"; MediaType.IMAGE -> "图片"; MediaType.OTHER -> "文件" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Icon(
-            Icons.Filled.DragHandle,
-            contentDescription = "拖拽排序",
-            modifier = dragModifier,
-        )
-        IconButton(onClick = onRemove) {
-            Icon(Icons.Filled.Delete, "移除")
+        Box(Modifier.size(40.dp).then(dragModifier), contentAlignment = Alignment.Center) { Icon(Icons.Default.DragHandle, "拖动${item.name}调整顺序", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Box {
+            IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Default.MoreVert, "${item.name}的队列操作") }
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                DropdownMenuItem(text = { Text("上移") }, leadingIcon = { Icon(Icons.Default.ArrowUpward, null) }, enabled = canMoveUp, onClick = { menuExpanded = false; onMove(-1) })
+                DropdownMenuItem(text = { Text("下移") }, leadingIcon = { Icon(Icons.Default.ArrowDownward, null) }, enabled = canMoveDown, onClick = { menuExpanded = false; onMove(1) })
+                DropdownMenuItem(text = { Text("从队列移除") }, leadingIcon = { Icon(Icons.Default.DeleteOutline, null) }, onClick = { menuExpanded = false; onRemove() })
+            }
         }
     }
 }
-
-// modeLabel 已抽取到 ui.common.Labels

@@ -1,93 +1,65 @@
-@file:OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterialApi::class)
 
 package com.example.webdavplayer.ui.browse
 
-import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.QueueMusic
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Sort
-import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material.icons.filled.WifiOff
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material.pullrefresh.PullRefreshIndicator
 import androidx.compose.material.pullrefresh.pullRefresh
 import androidx.compose.material.pullrefresh.rememberPullRefreshState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
+import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.example.webdavplayer.data.remote.WebDavPath
 import com.example.webdavplayer.domain.common.FileFormatter
+import com.example.webdavplayer.domain.model.MediaType
 import com.example.webdavplayer.domain.model.RemoteFile
 import com.example.webdavplayer.ui.common.EmptyView
 import com.example.webdavplayer.ui.common.LoadingView
 import com.example.webdavplayer.ui.common.MediaCard
 import com.example.webdavplayer.ui.common.MediaTopBar
 import com.example.webdavplayer.ui.player.PlayerViewModel
-import com.example.webdavplayer.ui.theme.Spacing
 import com.example.webdavplayer.ui.playlist.PlaylistViewModel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
+import com.example.webdavplayer.ui.theme.Spacing
+import kotlinx.coroutines.launch
 import okio.source
-import java.net.URLDecoder
-import java.net.URLEncoder
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalMaterialApi::class)
+/** Which of the three mutually exclusive browse bodies is showing, used to cross-fade between them. */
+private enum class BrowseContentState { Loading, Error, Content }
+
 @Composable
 fun BrowseScreen(
     navController: NavHostController,
@@ -103,461 +75,303 @@ fun BrowseScreen(
     val videosAdded by viewModel.videosAdded.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val lastRefreshedAt by viewModel.lastRefreshedAt.collectAsStateWithLifecycle()
-
     val lazyItems = viewModel.directoryFlow.collectAsLazyPagingItems()
+    val resolver = LocalContext.current.contentResolver
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var fileAction by remember(path) { mutableStateOf<RemoteFile?>(null) }
+    var action by remember(path) { mutableStateOf<String?>(null) }
+    var actionText by remember(path) { mutableStateOf("") }
+    var searchQuery by remember(path) { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(SortMode.NAME) }
+    var sortAscending by remember { mutableStateOf(true) }
 
-    val context = LocalContext.current
-    val contentResolver: ContentResolver = context.contentResolver
-
-    var fileAction by remember { mutableStateOf<RemoteFile?>(null) }
-    var showRename by remember { mutableStateOf(false) }
-    var showMove by remember { mutableStateOf(false) }
-    var renameText by remember { mutableStateOf("") }
-    var moveText by remember { mutableStateOf("") }
-
-    val uploadLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            val fileName = uri.lastPathSegment ?: "upload.bin"
-            val size = contentResolver.query(uri, null, null, null, null)?.use { c ->
-                val idx = c.getColumnIndex(OpenableColumns.SIZE)
-                if (idx >= 0 && c.moveToFirst()) c.getLong(idx) else null
-            }
-            val input = contentResolver.openInputStream(uri)
-            if (input != null) {
-                val source = input.source()
-                viewModel.upload(path, fileName, source, size)
-            }
-        }
-    }
-
-    val rawPath = backStackEntry.arguments?.getString("path")
-    val initialPath = rawPath?.let { URLDecoder.decode(it, "UTF-8") } ?: "/"
-
-    LaunchedEffect(Unit) {
-        viewModel.loadDirectory(initialPath)
-    }
-
-    val snackbarHostState = remember { SnackbarHostState() }
+    // Navigation already decodes URI arguments. Decoding again corrupts literal '+' / '%'.
+    val initialPath = backStackEntry.arguments?.getString("path") ?: "/"
+    LaunchedEffect(viewModel.serverId, initialPath) { viewModel.loadDirectory(initialPath) }
     LaunchedEffect(message) {
-        message?.let {
-            snackbarHostState.showSnackbar(it)
-            viewModel.consumeMessage()
-        }
+        message?.let { snackbar.showSnackbar(it); viewModel.consumeMessage() }
     }
-    LaunchedEffect(error) {
-        error?.let {
-            snackbarHostState.showSnackbar("错误：$it")
-            viewModel.consumeError()
-        }
-    }
+    // Errors are shown inline (see the error card below) so a failing refresh does not
+    // re-toast on every retry. Snackbar stays reserved for one-shot operation results.
     LaunchedEffect(videosAdded) {
-        videosAdded?.let { count ->
-            if (count > 0) {
-                snackbarHostState.showSnackbar("已将 $count 个视频加入播放列表")
-                navController.navigate("playlist")
-            } else {
-                snackbarHostState.showSnackbar("该目录未找到视频文件")
-            }
+        videosAdded?.let {
+            snackbar.showSnackbar(if (it > 0) "已将 $it 个视频加入播放列表" else "该目录未找到视频文件")
             viewModel.consumeVideosAdded()
         }
     }
 
-    // 搜索/过滤栏状态
-    var searchQuery by remember { mutableStateOf("") }
-    // 排序模式
-    var sortMode by remember { mutableStateOf(SortMode.NAME) }
-    var sortAscending by remember { mutableStateOf(true) }
-    val isSearching = searchQuery.isNotBlank()
+    val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            try {
+                var name: String? = null
+                var size: Long? = null
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameIndex >= 0 && !cursor.isNull(nameIndex)) name = cursor.getString(nameIndex)
+                        val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) size = cursor.getLong(sizeIndex).takeIf { it >= 0L }
+                    }
+                }
+                val fileName = name?.takeIf { it.isNotBlank() } ?: "upload-${System.currentTimeMillis()}.bin"
+                require(fileName != "." && fileName != ".." && '/' !in fileName && '\\' !in fileName) { "文件名称不合法" }
+                val input = resolver.openInputStream(uri) ?: throw IllegalStateException("无法读取所选文件")
+                // BrowseViewModel owns the source after this handoff.
+                viewModel.upload(path, fileName, input.source(), size)
+            } catch (e: Exception) {
+                scope.launch { snackbar.showSnackbar("无法上传：${e.message ?: "无法读取所选文件"}") }
+            }
+        }
+    }
+
+    fun openDirectory(target: String) {
+        navController.navigate("browse/${viewModel.serverId}?path=${Uri.encode(target)}")
+    }
+    fun openFile(file: RemoteFile) {
+        if (file.isDirectory) openDirectory(viewModel.fullPath(file.name))
+        else if (file.mediaType != MediaType.OTHER) {
+            viewModel.playFile(file)
+            navController.navigate("player")
+        } else fileAction = file
+    }
+
+    // Read the loaded snapshot without touching every Paging index, which would eagerly
+    // trigger every append. Search/sort explicitly operate on loaded items only.
+    val loadedFiles = lazyItems.itemSnapshotList.items
+    val files = loadedFiles.filter { it.name.contains(searchQuery, ignoreCase = true) }
+        .sortedBy(sortMode, sortAscending)
+    val canLoadMore = !lazyItems.loadState.append.endOfPaginationReached
+    val refreshing = isLoading || lazyItems.loadState.refresh is LoadState.Loading
+    val pullState = rememberPullRefreshState(refreshing, onRefresh = { viewModel.refreshCurrentDir() })
 
     Scaffold(
         topBar = {
             MediaTopBar {
                 IconButton(onClick = {
                     if (path == "/") {
-                        navController.navigate("servers") { popUpTo("servers") { inclusive = true } }
+                        if (!navController.popBackStack("servers", false)) navController.navigate("servers") { launchSingleTop = true }
                     } else {
                         val parent = WebDavPath.parentOf(path)
-                        navController.navigate(
-                            "browse/${viewModel.serverId}?path=" +
-                                URLEncoder.encode(parent, "UTF-8"),
-                        ) {
-                            popUpTo("browse/${viewModel.serverId}") { inclusive = true }
+                        val previous = navController.previousBackStackEntry
+                        val previousPath = previous?.arguments?.getString("path") ?: "/"
+                        if (previous?.arguments?.getString("serverId") == viewModel.serverId && WebDavPath.normalize(previousPath) == parent) {
+                            navController.popBackStack()
+                        } else {
+                            navController.navigate("browse/${viewModel.serverId}?path=${Uri.encode(parent)}") {
+                                popUpTo(backStackEntry.destination.id) { inclusive = true }
+                                launchSingleTop = true
+                            }
                         }
                     }
-                }) { Icon(Icons.Filled.ArrowBack, "返回") }
+                }) { Icon(Icons.Default.ArrowBack, "返回上级") }
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        path,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    )
-                    // 每秒驱动一次重组，让"更新于 Xs 前"随时间自动刷新。
-                    var nowTick by remember { mutableLongStateOf(0L) }
-                    LaunchedEffect(Unit) {
-                        while (true) {
-                            delay(1000)
-                            nowTick++
-                        }
-                    }
-                    val agoSecs = lastRefreshedAt?.let { (System.currentTimeMillis() - it) / 1000 }
-                    // nowTick 仅用于触发重组；读取保证 recomposition 发生。
-                    @Suppress("UNUSED_VARIABLE") val tick = nowTick
-                    if (agoSecs != null) {
-                        val agoText = when {
-                            agoSecs < 60 -> "${agoSecs}s"
-                            agoSecs < 3600 -> "${agoSecs / 60}m"
-                            else -> "${agoSecs / 3600}h"
-                        }
-                        Text(
-                            text = "缓存 · 更新于 $agoText 前",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(if (path == "/") "媒体库" else WebDavPath.nameOf(path), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (path == "/") "全部文件" else path, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                IconButton(onClick = { navController.navigate("playlist") }) {
-                    Icon(Icons.Filled.QueueMusic, "播放列表")
-                }
-                IconButton(onClick = { navController.navigate("settings") }) {
-                    Icon(Icons.Filled.Settings, "设置")
-                }
+                IconButton(onClick = { viewModel.refreshCurrentDir() }, enabled = !refreshing) { Icon(Icons.Default.Refresh, "刷新目录") }
+                IconButton(onClick = { navController.navigate("playlist") }) { Icon(Icons.Default.QueueMusic, "播放列表") }
+                IconButton(onClick = { navController.navigate("settings") }) { Icon(Icons.Default.Settings, "设置") }
             }
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { uploadLauncher.launch("*/*") },
-                icon = { Icon(Icons.Filled.Upload, contentDescription = null) },
-                text = { Text("上传") },
-            )
+            ExtendedFloatingActionButton(onClick = { uploadLauncher.launch("*/*") }, icon = { Icon(Icons.Default.Upload, null) }, text = { Text("上传文件") })
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding),
-        ) {
-            // 离线提示横幅
+        Column(Modifier.fillMaxSize().padding(padding)) {
             if (!isOnline) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Spacing.md, vertical = Spacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.md, vertical = Spacing.xs)) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.WifiOff, null, Modifier.size(18.dp))
+                        Text("当前离线 · 正在显示已缓存的目录", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            // Persistent inline error card: a refresh failure stays visible instead of
+            // flashing a snackbar on every attempt, and it never auto-dismisses.
+            // lastError keeps the text on screen while the exit animation plays, since
+            // `error` is already null by then.
+            var lastError by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(error) { if (error != null) lastError = error }
+            AnimatedVisibility(
+                visible = error != null,
+                enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                    expandVertically(tween(220, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                    shrinkVertically(tween(180, easing = FastOutSlowInEasing)),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.md, vertical = Spacing.xs),
                 ) {
-                    Icon(
-                        Icons.Filled.WifiOff,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        "网络已断开，显示的是缓存内容",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
+                    Row(
+                        Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Default.ErrorOutline, null, Modifier.size(20.dp))
+                        Text(
+                            text = lastError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        TextButton(onClick = { viewModel.refreshCurrentDir() }) { Text("重试") }
+                        IconButton(onClick = { viewModel.consumeError() }) {
+                            Icon(Icons.Default.Close, "关闭错误提示", Modifier.size(18.dp))
+                        }
+                    }
                 }
             }
-            // 搜索/排序栏
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("搜索已加载文件") },
+                leadingIcon = { Icon(Icons.Default.Search, null) },
+                trailingIcon = { if (searchQuery.isNotEmpty()) IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Default.Close, "清除搜索") } },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.md, vertical = Spacing.sm),
+            )
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Spacing.md),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("搜索文件…") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (isSearching) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Filled.Clear, contentDescription = "清除")
-                            }
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                )
-                IconButton(onClick = {
-                    sortMode = when (sortMode) {
-                        SortMode.NAME -> SortMode.SIZE
-                        SortMode.SIZE -> SortMode.MODIFIED
-                        SortMode.MODIFIED -> SortMode.NAME
-                    }
-                }) {
-                    Icon(Icons.Filled.Sort, contentDescription = "排序：${sortMode.label}")
+                SortMode.values().forEach { mode ->
+                    FilterChip(selected = sortMode == mode, onClick = { sortMode = mode }, label = { Text(mode.label) })
                 }
-                // 升降序切换按钮
                 IconButton(onClick = { sortAscending = !sortAscending }) {
-                    Icon(
-                        if (sortAscending) Icons.Filled.ArrowUpward
-                        else Icons.Filled.ArrowDownward,
-                        contentDescription = if (sortAscending) "升序" else "降序",
-                    )
+                    Icon(if (sortAscending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward, if (sortAscending) "当前升序，切换降序" else "当前降序，切换升序")
                 }
             }
-
-            // 下拉刷新状态
-            val pullRefreshState = rememberPullRefreshState(
-                refreshing = isLoading,
-                onRefresh = { viewModel.loadDirectory(path) },
-            )
-
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .pullRefresh(pullRefreshState),
-            ) {
-                when {
-                    isLoading && lazyItems.itemCount == 0 -> LoadingView()
-                    !isLoading && lazyItems.itemCount == 0 -> EmptyView("此目录为空")
-                    isSearching && lazyItems.itemCount > 0 -> {
-                        // 本地过滤已加载的分页项并排序
-                        val filtered = (0 until lazyItems.itemCount).mapNotNull { lazyItems[it] }
-                            .filter { it.name.contains(searchQuery, ignoreCase = true) }
-                            .sortedBy(sortMode, sortAscending)
-                        if (filtered.isEmpty()) {
-                            EmptyView("未找到匹配文件")
-                        } else {
-                            FileList(
-                                files = filtered,
-                                onItemClick = { file ->
-                                    if (file.isDirectory) {
-                                        val child = viewModel.fullPath(file.name)
-                                        navController.navigate(
-                                            "browse/${viewModel.serverId}?path=" +
-                                                URLEncoder.encode(child, "UTF-8"),
-                                        )
-                                    } else {
-                                        viewModel.playFile(file)
-                                        navController.navigate("player")
-                                    }
-                                },
-                                onItemLongClick = { file ->
-                                    fileAction = file
-                                },
-                            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.xs), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("已加载 ${loadedFiles.size} 项" + if (searchQuery.isNotBlank()) " · 匹配 ${files.size} 项" else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (lastRefreshedAt != null) "支持下拉刷新" else "从服务器同步目录", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Box(Modifier.fillMaxSize().pullRefresh(pullState)) {
+                // Cross-fade between the three content states instead of swapping instantly.
+                val contentState = when {
+                    refreshing && loadedFiles.isEmpty() -> BrowseContentState.Loading
+                    lazyItems.loadState.refresh is LoadState.Error && loadedFiles.isEmpty() -> BrowseContentState.Error
+                    else -> BrowseContentState.Content
+                }
+                AnimatedContent(
+                    targetState = contentState,
+                    transitionSpec = {
+                        fadeIn(tween(200, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(120, easing = FastOutSlowInEasing))
+                    },
+                    label = "browseContent",
+                ) { state ->
+                    when (state) {
+                        BrowseContentState.Loading -> LoadingView()
+                        BrowseContentState.Error -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Text("目录暂时无法加载", style = MaterialTheme.typography.titleMedium)
+                            TextButton(onClick = { lazyItems.retry(); viewModel.refreshCurrentDir() }) { Text("重新加载") }
                         }
-                    }
-                    else -> {
-                        // 排序：Paging3 不支持本地排序，统一收集后排序渲染
-                        val allFiles = (0 until lazyItems.itemCount).mapNotNull { lazyItems[it] }
-                            .sortedBy(sortMode, sortAscending)
-                        FileList(
-                            files = allFiles,
-                            onItemClick = { file ->
-                                if (file.isDirectory) {
-                                    val child = viewModel.fullPath(file.name)
-                                    navController.navigate(
-                                        "browse/${viewModel.serverId}?path=" +
-                                            URLEncoder.encode(child, "UTF-8"),
-                                    )
-                                } else {
-                                    viewModel.playFile(file)
-                                    navController.navigate("player")
-                                }
-                            },
-                            onItemLongClick = { file ->
-                                fileAction = file
-                            },
-                        )
-                    }
-                }
-                PullRefreshIndicator(
-                    refreshing = isLoading,
-                    state = pullRefreshState,
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
-            }
-        }
-    }
-
-    // 文件操作对话框（重命名 / 移动 / 删除）—— 单一 fileAction?.let 块，避免双重渲染
-    fileAction?.let { file ->
-        when {
-            showRename -> {
-                AlertDialog(
-                    onDismissRequest = { showRename = false; fileAction = null },
-                    title = { Text("重命名") },
-                    text = {
-                        OutlinedTextField(
-                            value = renameText,
-                            onValueChange = { renameText = it },
-                            label = { Text("新名称") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            viewModel.rename(viewModel.fullPath(file.name), renameText)
-                            showRename = false
-                            fileAction = null
-                        }) { Text("确定") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showRename = false; fileAction = null }) { Text("取消") }
-                    },
-                )
-            }
-            showMove -> {
-                AlertDialog(
-                    onDismissRequest = { showMove = false; fileAction = null },
-                    title = { Text("移动到") },
-                    text = {
-                        OutlinedTextField(
-                            value = moveText,
-                            onValueChange = { moveText = it },
-                            label = { Text("目标目录路径") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            viewModel.move(viewModel.fullPath(file.name), moveText)
-                            showMove = false
-                            fileAction = null
-                        }) { Text("确定") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showMove = false; fileAction = null }) { Text("取消") }
-                    },
-                )
-            }
-            else -> {
-                AlertDialog(
-                    onDismissRequest = { fileAction = null },
-                    title = { Text(file.name) },
-                    text = { Text("选择操作") },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            renameText = file.name
-                            showRename = true
-                        }) { Text("重命名") }
-                    },
-                    dismissButton = {
-                        Row {
-                            // 文件夹不支持下载（WebDAV GET 对目录无效）
-                            if (!file.isDirectory) {
-                                TextButton(onClick = {
-                                    viewModel.downloadFile(viewModel.fullPath(file.name))
-                                    fileAction = null
-                                }) { Text("下载") }
+                        BrowseContentState.Content -> LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = Spacing.md, end = Spacing.md, top = Spacing.sm, bottom = 100.dp),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        ) {
+                            if (files.isEmpty()) item {
+                                EmptyView(if (searchQuery.isNotBlank()) "已加载文件中没有匹配项" else "目录还是空的，上传文件后即可在此浏览", modifier = Modifier.fillMaxWidth().height(220.dp))
                             }
-                            TextButton(onClick = {
-                                moveText = file.parentPath
-                                showMove = true
-                            }) { Text("移动") }
-                            TextButton(onClick = {
-                                viewModel.delete(viewModel.fullPath(file.name))
-                                fileAction = null
-                            }) { Text("删除") }
+                            items(files, key = { it.id }) { file ->
+                                FileRow(file, onClick = { openFile(file) }, onActions = { fileAction = file }, modifier = Modifier.animateItemPlacement())
+                            }
+                            if (lazyItems.loadState.append is LoadState.Loading) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) } }
+                            else if (lazyItems.loadState.append is LoadState.Error) item {
+                                TextButton(onClick = { lazyItems.retry() }, modifier = Modifier.fillMaxWidth()) { Text("加载更多失败，点击重试") }
+                            }
+                            else if (canLoadMore && loadedFiles.isNotEmpty()) item {
+                                TextButton(onClick = { lazyItems[lazyItems.itemCount - 1] }, modifier = Modifier.fillMaxWidth()) { Text("载入更多文件") }
+                            }
                         }
-                    },
+                    }
+                }
+                PullRefreshIndicator(refreshing, pullState, Modifier.align(Alignment.TopCenter))
+            }
+        }
+    }
+
+    fileAction?.let { file ->
+        fun dismiss() { fileAction = null; action = null; actionText = "" }
+        when (action) {
+            "rename", "move" -> {
+                val rename = action == "rename"
+                val valid = if (rename) actionText.isNotBlank() && actionText != "." && actionText != ".." && '/' !in actionText && '\\' !in actionText else actionText.startsWith("/")
+                AlertDialog(
+                    onDismissRequest = { dismiss() },
+                    title = { Text(if (rename) "重命名" else "移动文件") },
+                    text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(file.name, style = MaterialTheme.typography.bodyMedium)
+                        OutlinedTextField(value = actionText, onValueChange = { actionText = it }, label = { Text(if (rename) "新名称" else "目标目录路径") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    } },
+                    confirmButton = { TextButton(enabled = valid, onClick = {
+                        if (rename) viewModel.rename(viewModel.fullPath(file.name), actionText) else viewModel.move(viewModel.fullPath(file.name), actionText)
+                        dismiss()
+                    }) { Text("确认") } },
+                    dismissButton = { TextButton(onClick = { dismiss() }) { Text("取消") } },
                 )
             }
-        }
-    }
-}
-
-/** 排序模式。 */
-enum class SortMode(val label: String) {
-    NAME("名称"),
-    SIZE("大小"),
-    MODIFIED("修改时间"),
-}
-
-/** 对文件列表排序：目录优先 + 按选定模式 + 升降序。 */
-private fun List<RemoteFile>.sortedBy(mode: SortMode, ascending: Boolean): List<RemoteFile> {
-    val cmp = when (mode) {
-        SortMode.NAME -> compareByDescending<RemoteFile> { it.isDirectory }
-            .let { if (ascending) it.thenBy { it.name.lowercase() } else it.thenByDescending { it.name.lowercase() } }
-        SortMode.SIZE -> compareByDescending<RemoteFile> { it.isDirectory }
-            .let { if (ascending) it.thenBy { it.size } else it.thenByDescending { it.size } }
-        SortMode.MODIFIED -> compareByDescending<RemoteFile> { it.isDirectory }
-            .let { if (ascending) it.thenBy { it.lastModified } else it.thenByDescending { it.lastModified } }
-    }
-    return sortedWith(cmp)
-}
-
-/** 共享文件列表渲染（消除搜索/正常两分支的 LazyColumn 重复代码）。 */
-@Composable
-private fun FileList(
-    files: List<RemoteFile>,
-    onItemClick: (RemoteFile) -> Unit,
-    onItemLongClick: (RemoteFile) -> Unit,
-) {
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(Spacing.md),
-        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-    ) {
-        items(
-            count = files.size,
-            key = { files[it].id },
-        ) { index ->
-            FileRow(
-                file = files[index],
-                modifier = Modifier.animateItemPlacement(),
-                onClick = { onItemClick(files[index]) },
-                onLongClick = { onItemLongClick(files[index]) },
+            "delete" -> AlertDialog(
+                onDismissRequest = { dismiss() },
+                title = { Text(if (file.isDirectory) "删除目录？" else "删除文件？") },
+                text = { Text("将从服务器删除「${file.name}」${if (file.isDirectory) "及其内容" else ""}，此操作无法撤销。") },
+                confirmButton = { TextButton(onClick = { viewModel.delete(viewModel.fullPath(file.name)); dismiss() }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
+                dismissButton = { TextButton(onClick = { dismiss() }) { Text("取消") } },
             )
-        }
-    }
-}
-
-@Composable
-private fun FileRow(
-    file: RemoteFile,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    MediaCard(
-        onClick = onClick,
-        onLongClick = onLongClick,
-        modifier = modifier,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            val icon = if (file.isDirectory) {
-                Icons.Filled.Folder
-            } else {
-                when (file.mediaType) {
-                    com.example.webdavplayer.domain.model.MediaType.VIDEO -> Icons.Filled.Movie
-                    com.example.webdavplayer.domain.model.MediaType.AUDIO -> Icons.Filled.MusicNote
-                    com.example.webdavplayer.domain.model.MediaType.IMAGE -> Icons.Filled.Image
-                    com.example.webdavplayer.domain.model.MediaType.OTHER -> Icons.Filled.InsertDriveFile
-                }
-            }
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Column(Modifier.weight(1f)) {
-            Text(
-                file.name,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            )
-            Text(
-                text = if (file.isDirectory) {
-                    "目录"
-                } else {
-                    "${FileFormatter.mediaTypeLabel(file.mediaType)} · ${FileFormatter.formatSize(file.size)}"
+            else -> AlertDialog(
+                onDismissRequest = { dismiss() },
+                title = { Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                text = {
+                    Column {
+                        if (file.isDirectory) TextButton(onClick = { viewModel.onDirLongClick(file); dismiss() }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.PlaylistAdd, null); Spacer(Modifier.width(8.dp)); Text("将目录视频加入队列") }
+                        else TextButton(onClick = { viewModel.downloadFile(viewModel.fullPath(file.name)); dismiss() }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("下载到本地") }
+                        TextButton(onClick = { actionText = file.name; action = "rename" }, modifier = Modifier.fillMaxWidth()) { Text("重命名") }
+                        TextButton(onClick = { actionText = path; action = "move" }, modifier = Modifier.fillMaxWidth()) { Text("移动") }
+                        TextButton(onClick = { action = "delete" }, modifier = Modifier.fillMaxWidth()) { Text("从服务器删除", color = MaterialTheme.colorScheme.error) }
+                    }
                 },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                confirmButton = { TextButton(onClick = { dismiss() }) { Text("关闭") } },
             )
         }
+    }
+}
+
+enum class SortMode(val label: String) { NAME("名称"), SIZE("大小"), MODIFIED("修改时间") }
+
+private fun List<RemoteFile>.sortedBy(mode: SortMode, ascending: Boolean): List<RemoteFile> {
+    val byDirectory = compareByDescending<RemoteFile> { it.isDirectory }
+    return sortedWith(when (mode) {
+        SortMode.NAME -> if (ascending) byDirectory.thenBy { it.name.lowercase() } else byDirectory.thenByDescending { it.name.lowercase() }
+        SortMode.SIZE -> if (ascending) byDirectory.thenBy { it.size } else byDirectory.thenByDescending { it.size }
+        SortMode.MODIFIED -> if (ascending) byDirectory.thenBy { it.lastModified } else byDirectory.thenByDescending { it.lastModified }
+    })
+}
+
+@Composable
+private fun FileRow(file: RemoteFile, onClick: () -> Unit, onActions: () -> Unit, modifier: Modifier = Modifier) {
+    MediaCard(onClick = onClick, onLongClick = onActions, modifier = modifier) {
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(if (file.isDirectory) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+            Icon(when {
+                file.isDirectory -> Icons.Default.Folder
+                file.mediaType == MediaType.VIDEO -> Icons.Default.Movie
+                file.mediaType == MediaType.AUDIO -> Icons.Default.MusicNote
+                file.mediaType == MediaType.IMAGE -> Icons.Default.Image
+                else -> Icons.Default.InsertDriveFile
+            }, null, tint = if (file.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(file.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(if (file.isDirectory) "文件夹 · 长按可加入视频队列" else "${FileFormatter.mediaTypeLabel(file.mediaType)} · ${FileFormatter.formatSize(file.size)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton(onClick = onActions) { Icon(Icons.Default.MoreVert, "${file.name}的操作") }
     }
 }
