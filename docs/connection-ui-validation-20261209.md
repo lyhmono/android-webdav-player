@@ -39,4 +39,4 @@
 
 保留的基线限制：自签模式的 hostname verifier 较宽松；凭据存储初始化/降级及证书确认重试流程仍需单独修复；同一文件的并发下载与文件替换失败场景未完成验收。下载的 rename 失败回退为复制，因此不能保证所有路径均为原子替换。上述限制未计作本轮已经修复的结果。
 
-本轮完成本地源码提交；GitHub 推送受本机认证缺失阻塞，不能将本地提交表述为远端已更新。先前 `git push --dry-run origin HEAD:refs/heads/refactor-ui-playback` 返回 `fatal: could not read Username for 'https://github.com': No such device or address`，本轮未进行远端发布。
+本轮本地源码提交 `5a794e3` 已通过 PR #17 合并到远端 `main`（合并提交 `2b626eb`），远端已包含全部修改。CI 工作流中的 Android SDK 安装步骤同步修复（`854565d`）：原 `android-actions/setup-android@v3` 在 runner 上执行已下线的 `sdkmanager tools` 导致失败，现改为直接使用 runner 预装 SDK。远端 `main` 的 push CI 已通过，本地 `main` 与远端一致。
