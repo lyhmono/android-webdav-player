@@ -1,8 +1,7 @@
 package com.example.webdavplayer.ui
 
-import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,13 +10,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.ChevronRight
@@ -58,20 +60,22 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavBackStackEntry
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -79,6 +83,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.webdavplayer.domain.model.AppearancePreferences
 import com.example.webdavplayer.domain.model.MediaType
 import com.example.webdavplayer.domain.model.MediaTypeClassifier
 import com.example.webdavplayer.domain.model.PlaybackState
@@ -95,7 +100,10 @@ import com.example.webdavplayer.ui.playlist.PlaylistViewModel
 import com.example.webdavplayer.ui.servers.ServerConfigScreen
 import com.example.webdavplayer.ui.servers.ServerListScreen
 import com.example.webdavplayer.ui.settings.SettingsScreen
+import com.example.webdavplayer.ui.theme.AppSystemBars
+import com.example.webdavplayer.ui.theme.AppearanceViewModel
 import com.example.webdavplayer.ui.theme.WebDavPlayerTheme
+import kotlinx.coroutines.launch
 
 private data class AppDestination(val route: String, val label: String, val icon: ImageVector)
 
@@ -106,88 +114,119 @@ private val appDestinations = listOf(
     AppDestination("settings", "设置", Icons.Filled.Settings),
 )
 
-/** Destinations reachable from the bottom bar / rail. */
-private val topLevelRoutes = setOf("servers", "playlist", "downloads", "settings")
-
-/** Decelerating curve shared by every screen transition so motion feels like one system. */
-private val AppEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-
-private fun tabForRoute(route: String?): String? = when {
-    route != null && route in topLevelRoutes -> route
-    route?.startsWith("browse/") == true -> "servers"
-    route == "log" -> "settings"
-    else -> null
-}
-
-/** Cross-tab navigation fades even when a saved tab restores a browse or log page. */
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.isTabSwitch(): Boolean {
-    val from = tabForRoute(initialState.destination.route)
-    val to = tabForRoute(targetState.destination.route)
-    return from != null && to != null && from != to
-}
-
-/** Activity-scoped playback stays alive while moving between the four library destinations. */
+/** Activity-scoped playback and appearance outlive each tab's navigation stack. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AppRoot() {
-    WebDavPlayerTheme {
-        val navController = rememberNavController()
-        val playerVm: PlayerViewModel = hiltViewModel()
-        val playlistVm: PlaylistViewModel = hiltViewModel()
-        val backStackEntry by navController.currentBackStackEntryAsState()
-        val route = backStackEntry?.destination?.route.orEmpty()
-        val showNavigation = route != "player" && !route.startsWith("server_config")
-        val selectedRoute = tabForRoute(route) ?: route.ifEmpty { "servers" }
-
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val useRail = maxWidth >= 600.dp
-                Row(
-                    Modifier.fillMaxSize().then(
-                        if (showNavigation) {
-                            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                        } else Modifier,
-                    ),
-                ) {
-                    if (showNavigation && useRail) {
-                        AppNavigationRail(selectedRoute) { navController.openDestination(it) }
-                    }
-                    Scaffold(
-                        modifier = Modifier.weight(1f),
-                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                        containerColor = MaterialTheme.colorScheme.background,
-                        bottomBar = {
-                            if (showNavigation) {
-                                Column(
-                                    modifier = if (useRail) Modifier.navigationBarsPadding() else Modifier,
-                                ) {
-                                    NowPlayingBar(playerVm) {
-                                        navController.navigate("player") { launchSingleTop = true }
-                                    }
-                                    if (!useRail) {
-                                        AppNavigationBar(selectedRoute) { navController.openDestination(it) }
-                                    }
-                                }
-                            }
-                        },
-                    ) { padding ->
-                        AppNavHost(
-                            navController = navController,
-                            playerVm = playerVm,
-                            playlistVm = playlistVm,
-                            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
-                        )
-                    }
+    val appearanceVm: AppearanceViewModel = hiltViewModel()
+    val appearance by appearanceVm.appearance.collectAsStateWithLifecycle()
+    val loadingAppearance by appearanceVm.isLoading.collectAsStateWithLifecycle()
+    WebDavPlayerTheme(appearance = appearance ?: AppearancePreferences()) {
+        if (loadingAppearance) {
+            AppSystemBars(darkIcons = MaterialTheme.colorScheme.background.luminance() > 0.5f)
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
                 }
             }
+        } else {
+            MainPages(appearanceVm)
         }
     }
 }
 
-private fun NavHostController.openDestination(route: String) {
-    navigate(route) {
-        popUpTo(graph.findStartDestination().id) { saveState = true }
-        launchSingleTop = true
-        restoreState = true
+/** Each page owns a back stack, so returning to a tab restores its directory and scroll state. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MainPages(appearanceVm: AppearanceViewModel) {
+    val pagerState = rememberPagerState(pageCount = { appDestinations.size })
+    val serversNav = rememberNavController()
+    val playlistNav = rememberNavController()
+    val downloadsNav = rememberNavController()
+    val settingsNav = rememberNavController()
+    val controllers = remember(serversNav, playlistNav, downloadsNav, settingsNav) {
+        listOf(serversNav, playlistNav, downloadsNav, settingsNav)
+    }
+    // Owners must live as long as the controllers, including when a distant page is not composed.
+    val lifecycleOwners = listOf(
+        rememberTabLifecycleOwner(active = pagerState.currentPage == 0),
+        rememberTabLifecycleOwner(active = pagerState.currentPage == 1),
+        rememberTabLifecycleOwner(active = pagerState.currentPage == 2),
+        rememberTabLifecycleOwner(active = pagerState.currentPage == 3),
+    )
+    val scope = rememberCoroutineScope()
+    val playerVm: PlayerViewModel = hiltViewModel()
+    val playlistVm: PlaylistViewModel = hiltViewModel()
+    val navController = controllers[pagerState.currentPage]
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val route = backStackEntry?.destination?.route.orEmpty()
+    AppSystemBars(darkIcons = route != "player" && MaterialTheme.colorScheme.background.luminance() > 0.5f)
+    val showNavigation = route != "player" && !route.startsWith("server_config")
+    val selectedRoute = appDestinations[pagerState.currentPage].route
+    val openTab: (String) -> Unit = remember(pagerState, scope) {
+        { destination ->
+            val page = appDestinations.indexOfFirst { it.route == destination }
+            if (page >= 0) {
+                scope.launch { pagerState.animateScrollToPage(page, animationSpec = tween(240)) }
+            }
+        }
+    }
+    val backFromTab: () -> Unit = remember(openTab) { { openTab("servers") } }
+    // NavHost handles detail back actions. At a tab root, Back returns to the media library.
+    BackHandler(enabled = pagerState.currentPage != 0 && navController.previousBackStackEntry == null) {
+        openTab("servers")
+    }
+
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 600.dp
+            Row(
+                Modifier.fillMaxSize().then(
+                    if (showNavigation) {
+                        Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    } else Modifier,
+                ),
+            ) {
+                if (showNavigation && useRail) AppNavigationRail(selectedRoute, openTab)
+                Scaffold(
+                    modifier = Modifier.weight(1f),
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    containerColor = MaterialTheme.colorScheme.background,
+                    bottomBar = {
+                        if (showNavigation) {
+                            Column(modifier = if (useRail) Modifier.navigationBarsPadding() else Modifier) {
+                                NowPlayingBar(playerVm) {
+                                    navController.navigate("player") { launchSingleTop = true }
+                                }
+                                if (!useRail) AppNavigationBar(selectedRoute, openTab)
+                            }
+                        }
+                    },
+                ) { padding ->
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
+                        key = { appDestinations[it].route },
+                        beyondViewportPageCount = 1,
+                        userScrollEnabled = showNavigation,
+                    ) { page ->
+                        // Off-screen NavHosts cannot consume Back or collect foreground UI flows.
+                        CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwners[page]) {
+                            AppNavHost(
+                                navController = controllers[page],
+                                startDestination = appDestinations[page].route,
+                                playerVm = playerVm,
+                                playlistVm = playlistVm,
+                                appearanceVm = appearanceVm,
+                                onOpenTab = openTab,
+                                onBackFromTab = backFromTab,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -371,51 +410,57 @@ private fun NowPlayingProgress(playerVm: PlayerViewModel) {
     }
 }
 
+/** Tab movement is drawn by Pager; detail routes use a short fade without scaling whole lists. */
 @Composable
 private fun AppNavHost(
     navController: NavHostController,
+    startDestination: String,
     playerVm: PlayerViewModel,
     playlistVm: PlaylistViewModel,
+    appearanceVm: AppearanceViewModel,
+    onOpenTab: (String) -> Unit,
+    onBackFromTab: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     NavHost(
         navController = navController,
-        startDestination = "servers",
+        startDestination = startDestination,
         modifier = modifier,
-        // Tab switches cross-fade in place; only deeper navigation uses the horizontal push.
-        enterTransition = {
-            if (isTabSwitch()) {
-                fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.98f)
-            } else {
-                slideIntoContainer(
-                    AnimatedContentTransitionScope.SlideDirection.Left,
-                    tween(280, easing = AppEasing),
-                ) + fadeIn(tween(200))
-            }
-        },
-        exitTransition = { fadeOut(tween(if (isTabSwitch()) 140 else 160)) },
-        popEnterTransition = {
-            if (isTabSwitch()) {
-                fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.98f)
-            } else {
-                slideIntoContainer(
-                    AnimatedContentTransitionScope.SlideDirection.Right,
-                    tween(260, easing = AppEasing),
-                ) + fadeIn(tween(200))
-            }
-        },
-        popExitTransition = {
-            if (isTabSwitch()) {
-                fadeOut(tween(140))
-            } else {
-                slideOutOfContainer(
-                    AnimatedContentTransitionScope.SlideDirection.Right,
-                    tween(240, easing = AppEasing),
-                ) + fadeOut(tween(160))
-            }
-        },
+        enterTransition = { fadeIn(tween(160)) },
+        exitTransition = { fadeOut(tween(120)) },
+        popEnterTransition = { fadeIn(tween(160)) },
+        popExitTransition = { fadeOut(tween(120)) },
     ) {
-        composable("servers") { ServerListScreen(navController, playerVm, playlistVm) }
+        composable(startDestination) {
+            when (startDestination) {
+                "servers" -> ServerListScreen(navController, playerVm, playlistVm, onOpenTab = onOpenTab)
+                "playlist" -> PlaylistScreen(
+                    navController, playerVm, playlistVm,
+                    onBack = onBackFromTab, onOpenLibrary = { onOpenTab("servers") },
+                )
+                "settings" -> SettingsScreen(
+                    navController, playerVm, playlistVm, appearanceViewModel = appearanceVm,
+                    onBack = onBackFromTab, onOpenDownloads = { onOpenTab("downloads") },
+                )
+                "downloads" -> DownloadsScreen(
+                    onBack = onBackFromTab,
+                    onPlay = { cached ->
+                        val item = PlaylistItem(
+                            id = cached.id,
+                            serverId = cached.serverId,
+                            path = cached.path,
+                            name = cached.name,
+                            mediaType = MediaTypeClassifier.fromExtension(cached.name) ?: MediaType.OTHER,
+                            durationMs = 0L,
+                            addedAt = cached.downloadedAt,
+                        )
+                        playerVm.playFromDownloads(item) {
+                            navController.navigate("player") { launchSingleTop = true }
+                        }
+                    },
+                )
+            }
+        }
         composable(
             route = "server_config?serverId={serverId}",
             arguments = listOf(
@@ -438,29 +483,10 @@ private fun AppNavHost(
                     type = NavType.StringType
                 },
             ),
-        ) { backStackEntry -> BrowseScreen(navController, playerVm, playlistVm, backStackEntry) }
-        composable("player") { PlayerScreen(navController, playerVm, playlistVm) }
-        composable("playlist") { PlaylistScreen(navController, playerVm, playlistVm) }
-        composable("settings") { SettingsScreen(navController, playerVm, playlistVm) }
-        composable("downloads") {
-            DownloadsScreen(
-                onBack = { navController.popBackStack() },
-                onPlay = { cached ->
-                    val item = PlaylistItem(
-                        id = cached.id,
-                        serverId = cached.serverId,
-                        path = cached.path,
-                        name = cached.name,
-                        mediaType = MediaTypeClassifier.fromExtension(cached.name) ?: MediaType.OTHER,
-                        durationMs = 0L,
-                        addedAt = cached.downloadedAt,
-                    )
-                    playerVm.playFromDownloads(item) {
-                        navController.navigate("player") { launchSingleTop = true }
-                    }
-                },
-            )
+        ) { backStackEntry ->
+            BrowseScreen(navController, playerVm, playlistVm, backStackEntry, onOpenTab = onOpenTab)
         }
+        composable("player") { PlayerScreen(navController, playerVm, playlistVm) }
         composable("log") { LogScreen(navController) }
     }
 }

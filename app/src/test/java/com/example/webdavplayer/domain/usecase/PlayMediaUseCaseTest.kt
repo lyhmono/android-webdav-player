@@ -12,6 +12,8 @@ import com.example.webdavplayer.domain.player.PlaylistController
 import com.example.webdavplayer.domain.repository.MediaResolver
 import com.example.webdavplayer.domain.repository.PlayerRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
@@ -48,7 +50,7 @@ class PlayMediaUseCaseTest {
         override suspend fun setEngineType(type: EngineType) {}
         override suspend fun prepare(media: PlayableMedia) { events.add("prepare"); onPrepare() }
         override fun play() { events.add("play") }
-        override fun pause() {}
+        override fun pause() { events.add("pause") }
         override fun seekTo(positionMs: Long) {
             events.add("seek:$positionMs")
             lastSeekTo = positionMs
@@ -87,6 +89,38 @@ class PlayMediaUseCaseTest {
         // 观看进度已禁用：一律 prepare → play，不 seek
         assertEquals(listOf("prepare", "play"), player.events)
         assertEquals(null, player.lastSeekTo)
+    }
+
+    @Test
+    fun pauseDuringPreparationAppliesToPreparedMedia() = runBlocking {
+        val preparing = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val player = FakePlayerRepository().apply {
+            onPrepare = { preparing.complete(Unit); finish.await() }
+        }
+        var wantsPlayback = true
+        val request = launch(start = CoroutineStart.UNDISPATCHED) {
+            PlayMediaUseCase(player, PlaylistControllerImpl(), FakeMediaResolver())(item("/b.mp4")) { wantsPlayback }
+        }
+        preparing.await()
+        wantsPlayback = false
+        finish.complete(Unit)
+        request.join()
+        assertEquals(listOf("prepare", "pause"), player.events)
+    }
+
+    @Test
+    fun latestIntentIsReadAfterPreparation() = runBlocking {
+        val finish = CompletableDeferred<Unit>()
+        val player = FakePlayerRepository().apply { onPrepare = { finish.await() } }
+        var wantsPlayback = false
+        val request = launch(start = CoroutineStart.UNDISPATCHED) {
+            PlayMediaUseCase(player, PlaylistControllerImpl(), FakeMediaResolver())(item("/b.mp4")) { wantsPlayback }
+        }
+        wantsPlayback = true
+        finish.complete(Unit)
+        request.join()
+        assertEquals(listOf("prepare", "play"), player.events)
     }
 
     @Test

@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -53,7 +54,7 @@ import kotlin.math.roundToInt
  * 三层手势分区：
  * - 左半屏上下拖拽 → 调节亮度（[Window.LayoutParams.screenBrightness]）；
  * - 右半屏上下拖拽 → 调节音量（[AudioManager.STREAM_MUSIC]）；
- * - 底部区域左右拖拽 → 快进/快退（[onSeekBy] 增量，最终落到 [com.example.webdavplayer.domain.repository.PlayerRepository.seekTo]）。
+ * - 底部区域左右拖拽 → 快进/快退（[onSeekTo] 绝对目标，最终落到 [com.example.webdavplayer.domain.repository.PlayerRepository.seekTo]）。
  *
  * 使用 `pointerInput` + `detectDragGestures` 捕获手势，避免与 Compose 滚动/系统手势冲突。
  * 本层在手势进行中叠加一个居中的「亮度 / 音量 / 快退」提示 HUD（见下方 [AnimatedVisibility]），
@@ -64,7 +65,8 @@ import kotlin.math.roundToInt
  *
  * @param modifier 视频区 Modifier（由 PlayerScreen 传入，限定本层覆盖区域）。
  * @param isVideo 当前是否为视频（非视频不消费手势，直接返回）。
- * @param onSeekBy 快进/快退增量（毫秒，正数前进/负数后退）。
+ * @param currentPosition 每次拖动开始时读取的位置（毫秒）。
+ * @param onSeekTo 从手势起点与累计位移计算的绝对目标位置（毫秒）。
  * @param onToggleControls 单击视频区时切换控制栏显隐（方案 B：U1 修复）。
  * @param gesturesEnabled 是否启用拖拽手势（亮度/音量/快进退）。控制栏可见时为 false——
  *                        避免与进度条 Slider 争抢拖拽事件；点击切换控制栏始终保留。
@@ -73,7 +75,8 @@ import kotlin.math.roundToInt
 fun VideoGestureLayer(
     modifier: Modifier = Modifier,
     isVideo: Boolean,
-    onSeekBy: (deltaMs: Long) -> Unit,
+    currentPosition: () -> Long,
+    onSeekTo: (positionMs: Long) -> Unit,
     onToggleControls: (() -> Unit)? = null,
     gesturesEnabled: Boolean = true,
 ) {
@@ -85,6 +88,14 @@ fun VideoGestureLayer(
         context.getSystemService(AudioManager::class.java)
     }
     val window: Window? = activity?.window
+    DisposableEffect(window) {
+        val original = window?.attributes?.screenBrightness
+        onDispose {
+            if (window != null && original != null) {
+                window.attributes = window.attributes.apply { screenBrightness = original }
+            }
+        }
+    }
 
     // 亮度初始值（系统默认 -1 时视作 0.5）。
     var brightness by remember(window) {
@@ -100,7 +111,8 @@ fun VideoGestureLayer(
     }
 
     // 使用 rememberUpdatedState，确保手势闭包始终读取最新的回调（pointerInput(Unit) 不会重订阅）。
-    val onSeekByState = rememberUpdatedState(onSeekBy)
+    val currentPositionState = rememberUpdatedState(currentPosition)
+    val onSeekToState = rememberUpdatedState(onSeekTo)
     val onToggleControlsState = rememberUpdatedState(onToggleControls)
 
     // 单次拖拽的分区（在 onDragStart 中决定，整段拖拽保持不变）。
@@ -131,26 +143,45 @@ fun VideoGestureLayer(
                 Modifier
             } else {
                 Modifier
-                    .pointerInput(onToggleControls) {
+                    .pointerInput(Unit) {
                         if (onToggleControlsState.value == null) return@pointerInput
                         detectTapGestures(
                             onTap = { onToggleControlsState.value?.invoke() },
                         )
                     }
-                    .pointerInput(gesturesEnabled) {
+                    .pointerInput(gesturesEnabled, window, audioManager, maxVolume) {
+                        var seekStart = 0L
+                        var volumeStart = 0
+                        var brightnessStart = brightness
+                        var seekTarget = 0L
+                        var dragX = 0f
+                        var dragY = 0f
                         detectDragGestures(
                             onDragStart = { start: Offset ->
+                                seekStart = currentPositionState.value()
+                                seekTarget = seekStart
+                                brightnessStart = window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: brightness
+                                volumeStart = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: volume
+                                dragX = 0f
+                                dragY = 0f
                                 dragZone = when {
                                     start.y > size.height * 0.66f -> ZONE_SEEK
                                     start.x < size.width / 2f -> ZONE_BRIGHTNESS
                                     else -> ZONE_VOLUME
                                 }
                             },
+                            onDragEnd = {
+                                if (dragZone == ZONE_SEEK) onSeekToState.value(seekTarget)
+                                dragZone = ZONE_NONE
+                            },
+                            onDragCancel = { dragZone = ZONE_NONE },
                             onDrag = { _, dragAmount ->
+                                dragX += dragAmount.x
+                                dragY += dragAmount.y
                                 when (dragZone) {
                                     ZONE_BRIGHTNESS -> {
-                                        val delta = -dragAmount.y / size.height.toFloat() * BRIGHTNESS_STEP
-                                        brightness = (brightness + delta).coerceIn(0f, 1f)
+                                        val delta = -dragY / size.height.toFloat() * BRIGHTNESS_STEP
+                                        brightness = (brightnessStart + delta).coerceIn(0f, 1f)
                                         val attrs = window?.attributes
                                         if (attrs != null) {
                                             attrs.screenBrightness = brightness
@@ -165,8 +196,8 @@ fun VideoGestureLayer(
                                     ZONE_VOLUME -> {
                                         if (maxVolume > 0) {
                                             val deltaSteps =
-                                                (-dragAmount.y / size.height.toFloat() * maxVolume).roundToInt()
-                                            volume = (volume + deltaSteps).coerceIn(0, maxVolume)
+                                                (-dragY / size.height.toFloat() * maxVolume).roundToInt()
+                                            volume = (volumeStart + deltaSteps).coerceIn(0, maxVolume)
                                             audioManager?.setStreamVolume(
                                                 AudioManager.STREAM_MUSIC,
                                                 volume,
@@ -182,9 +213,9 @@ fun VideoGestureLayer(
                                     ZONE_SEEK -> {
                                         // #7：满屏拖动 = 90 秒增量，不再随媒体时长线性放大（B 站/YouTube 同款）
                                         val msPerPx = SEEK_FULL_SCREEN_MS / size.width.toFloat()
-                                        val deltaMs = (dragAmount.x * msPerPx).toLong()
-                                        onSeekByState.value(deltaMs)
-                                        hudIcon = if (dragAmount.x >= 0f) Icons.Filled.FastForward else Icons.Filled.Replay
+                                        val deltaMs = (dragX * msPerPx).toLong()
+                                        seekTarget = seekStart + deltaMs
+                                        hudIcon = if (deltaMs >= 0L) Icons.Filled.FastForward else Icons.Filled.Replay
                                         hudText = formatHudTime(deltaMs)
                                         hudProgress = -1f
                                         hudVisible = true

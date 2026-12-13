@@ -42,6 +42,7 @@ class ExoPlayerEngine(
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             syncState()
+            publishProgress()
             if (playbackState == Player.STATE_ENDED) listener?.onEnded()
         }
 
@@ -51,6 +52,12 @@ class ExoPlayerEngine(
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = syncState()
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) { publishProgress() }
 
         override fun onPlayerError(error: PlaybackException) {
             stopProgress()
@@ -103,7 +110,10 @@ class ExoPlayerEngine(
 
     override fun play() { player?.playWhenReady = true }
     override fun pause() { player?.pause() }
-    override fun seekTo(positionMs: Long) { player?.seekTo(positionMs.coerceAtLeast(0)) }
+    override fun seekTo(positionMs: Long) {
+        player?.seekTo(positionMs.coerceAtLeast(0))
+        publishProgress()
+    }
     override fun setSpeed(speed: Float) {
         require(speed.isFinite() && speed in PlaybackPreferences.MIN_SPEED..PlaybackPreferences.MAX_SPEED)
         player?.setPlaybackSpeed(speed)
@@ -139,11 +149,15 @@ class ExoPlayerEngine(
         listener?.onStateChange(newState)
     }
 
+    private fun publishProgress() {
+        listener?.onProgress(getCurrentPosition(), getDurationMs())
+    }
+
     private fun startProgress() {
         if (progressJob?.isActive == true) return
         progressJob = scope.launch {
             while (isActive) {
-                listener?.onProgress(getCurrentPosition(), getDurationMs())
+                publishProgress()
                 delay(200L)
             }
         }

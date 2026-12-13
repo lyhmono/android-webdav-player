@@ -15,13 +15,10 @@ import com.example.webdavplayer.domain.exception.NetworkTimeoutException
 import com.example.webdavplayer.domain.exception.NetworkUnreachableException
 import com.example.webdavplayer.domain.exception.WebDavNotFoundException
 import com.example.webdavplayer.domain.exception.WebDavProtocolException
-import com.example.webdavplayer.domain.model.PlaylistItem
 import com.example.webdavplayer.domain.model.RemoteFile
 import com.example.webdavplayer.domain.repository.CacheRepository
-import com.example.webdavplayer.domain.repository.PlaylistRepository
 import com.example.webdavplayer.domain.usecase.AddDirVideosToPlaylistUseCase
 import com.example.webdavplayer.domain.usecase.BrowseDirectoryUseCase
-import com.example.webdavplayer.domain.usecase.PlayMediaUseCase
 import com.example.webdavplayer.domain.usecase.RenameMoveDeleteUseCase
 import com.example.webdavplayer.domain.usecase.UploadFileUseCase
 import kotlinx.coroutines.CancellationException
@@ -48,8 +45,6 @@ class BrowseViewModel @Inject constructor(
     private val addVideos: AddDirVideosToPlaylistUseCase,
     private val uploadUseCase: UploadFileUseCase,
     private val fileOps: RenameMoveDeleteUseCase,
-    private val playMedia: PlayMediaUseCase,
-    private val playlistRepository: PlaylistRepository,
     private val networkMonitor: NetworkMonitor,
     private val cacheRepository: CacheRepository,
 ) : ViewModel() {
@@ -192,23 +187,6 @@ class BrowseViewModel @Inject constructor(
                 }
                 is Result.Error -> _error.value = friendlyError(r.throwable)
             }
-        }
-    }
-
-    /** 直接点击媒体文件：替换播放列表为该项，跳转到播放页。实际播放由 PlayerScreen 触发。 */
-    fun playFile(file: RemoteFile) {
-        val item = PlaylistItem(
-            id = "${file.serverId}:${fullPath(file.name)}",
-            serverId = file.serverId,
-            path = fullPath(file.name),
-            name = file.name,
-            mediaType = file.mediaType,
-            durationMs = 0L,
-            addedAt = System.currentTimeMillis(),
-        )
-        // 不再直接调 playMedia，改为加入播放列表（清空旧列表），让 PlayerScreen 负责播放
-        viewModelScope.launch {
-            playlistRepository.addItems(listOf(item), replace = true)
         }
     }
 

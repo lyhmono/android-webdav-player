@@ -1,3 +1,6 @@
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.Properties
 
 plugins {
@@ -16,8 +19,8 @@ android {
         applicationId = "com.example.webdavplayer"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 4
+        versionName = "1.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -37,15 +40,48 @@ android {
     val keystoreKeyPassword = localProps?.getProperty("keystore.keyPassword")
         ?: System.getenv("KEYSTORE_KEY_PASSWORD")
 
-    val hasKeystoreConfig = keystoreFilePath != null && keystoreStorePassword != null
+    val keystoreExpectedSha256 = localProps?.getProperty("keystore.expectedSha256")
+        ?: System.getenv("KEYSTORE_EXPECTED_SHA256")
+    val hasKeystoreConfig = listOf(
+        keystoreFilePath, keystoreStorePassword, keystoreKeyAlias, keystoreKeyPassword,
+    ).all { !it.isNullOrBlank() }
+
+    // Debug 构建不要求密钥；任何 release 构建必须显式核验既有证书身份。
+    val validateReleaseSigning = tasks.register("validateReleaseSigning") {
+        group = "verification"
+        description = "Require complete release signing configuration and the expected certificate SHA-256"
+        doLast {
+            check(hasKeystoreConfig) {
+                "Release signing requires KEYSTORE_FILE, KEYSTORE_STORE_PASSWORD, " +
+                    "KEYSTORE_KEY_ALIAS and KEYSTORE_KEY_PASSWORD (or matching local properties)."
+            }
+            val expected = keystoreExpectedSha256?.trim()?.replace(":", "")?.lowercase(Locale.ROOT)
+            check(expected != null && expected.matches(Regex("[0-9a-f]{64}"))) {
+                "Release signing requires a valid KEYSTORE_EXPECTED_SHA256 (or keystore.expectedSha256)."
+            }
+            val file = rootProject.file(keystoreFilePath!!)
+            check(file.isFile) { "Configured release signing file does not exist." }
+            val keyStore = KeyStore.getInstance(file, keystoreStorePassword!!.toCharArray())
+            check(keyStore.isKeyEntry(keystoreKeyAlias)) { "Configured release alias is not a key entry." }
+            val certificate = checkNotNull(keyStore.getCertificate(keystoreKeyAlias)) {
+                "Configured release alias has no certificate."
+            }
+            val actual = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+                .joinToString("") { "%02x".format(it) }
+            check(actual == expected) { "Release signing certificate does not match the expected SHA-256." }
+        }
+    }
+    tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+        dependsOn(validateReleaseSigning)
+    }
 
     signingConfigs {
         create("release") {
             if (hasKeystoreConfig) {
-                storeFile = file(keystoreFilePath!!)
+                storeFile = rootProject.file(keystoreFilePath!!)
                 storePassword = keystoreStorePassword
-                keyAlias = keystoreKeyAlias ?: "webdav-player"
-                keyPassword = keystoreKeyPassword ?: keystoreStorePassword
+                keyAlias = keystoreKeyAlias
+                keyPassword = keystoreKeyPassword
             }
         }
     }
@@ -150,6 +186,7 @@ dependencies {
 
     // ===== 测试 =====
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
 }

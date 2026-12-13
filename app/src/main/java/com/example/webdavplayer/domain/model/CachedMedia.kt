@@ -8,4 +8,6 @@ data class CachedMedia(
     val name: String,
     val size: Long,
     val downloadedAt: Long,
+    /** 实际落盘绝对路径；null 表示历史记录的位置未知，不能按新下载根推导。 */
+    val localPath: String? = null,
 )

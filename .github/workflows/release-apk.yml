@@ -20,6 +20,42 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: 校验受控发布签名配置和证书
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_STORE_PASSWORD: ${{ secrets.KEYSTORE_STORE_PASSWORD }}
+          KEYSTORE_KEY_ALIAS: ${{ secrets.KEYSTORE_KEY_ALIAS }}
+          KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
+          KEYSTORE_EXPECTED_SHA256: ${{ secrets.KEYSTORE_EXPECTED_SHA256 }}
+        run: |
+          set -euo pipefail
+          for variable in KEYSTORE_BASE64 KEYSTORE_STORE_PASSWORD KEYSTORE_KEY_ALIAS KEYSTORE_KEY_PASSWORD KEYSTORE_EXPECTED_SHA256; do
+            if [ -z "${!variable}" ]; then
+              echo "::error::缺少发布签名配置：$variable；禁止回退到 debug 签名。"
+              exit 1
+            fi
+          done
+          expected=$(printf '%s' "$KEYSTORE_EXPECTED_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+            echo '::error::KEYSTORE_EXPECTED_SHA256 必须是证书的 64 位 SHA-256（可带冒号）。'
+            exit 1
+          fi
+          umask 077
+          signing_dir=$(mktemp -d "$RUNNER_TEMP/webdav-release-signing.XXXXXX")
+          # 只导入维护者已有的密钥材料；不生成、轮换或自动替换签名密钥。
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$signing_dir/release.keystore"
+          keytool -exportcert -keystore "$signing_dir/release.keystore" \
+            -alias "$KEYSTORE_KEY_ALIAS" -storepass:env KEYSTORE_STORE_PASSWORD \
+            -file "$signing_dir/release.der"
+          actual=$(sha256sum "$signing_dir/release.der")
+          actual=${actual%% *}
+          if [ "$actual" != "$expected" ]; then
+            echo '::error::发布证书 SHA-256 与维护者锁定的证书不匹配。'
+            exit 1
+          fi
+          echo "KEYSTORE_FILE=$signing_dir/release.keystore" >> "$GITHUB_ENV"
+
       - name: 准备 Android SDK（使用 runner 预装版本）
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
@@ -46,16 +82,39 @@ jobs:
       - name: 配置 Gradle 缓存
         uses: gradle/actions/setup-gradle@v4
 
-      - name: 验证测试和 Android 静态检查
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug
+      - name: 验证测试并构建受控签名 release APK
+        env:
+          KEYSTORE_STORE_PASSWORD: ${{ secrets.KEYSTORE_STORE_PASSWORD }}
+          KEYSTORE_KEY_ALIAS: ${{ secrets.KEYSTORE_KEY_ALIAS }}
+          KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
+          KEYSTORE_EXPECTED_SHA256: ${{ secrets.KEYSTORE_EXPECTED_SHA256 }}
+        run: ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
 
-      - name: 构建 debug APK
-        run: ./gradlew :app:assembleDebug
+      - name: 核验最终 APK 签名
+        shell: bash
+        env:
+          KEYSTORE_EXPECTED_SHA256: ${{ secrets.KEYSTORE_EXPECTED_SHA256 }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo '::error::必须恰好生成一个 release APK。'
+            exit 1
+          fi
+          certificate_info=$("$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose --print-certs "${apks[0]}")
+          mapfile -t actual < <(printf '%s\n' "$certificate_info" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ { print $NF }')
+          expected=$(printf '%s' "$KEYSTORE_EXPECTED_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [ "${#actual[@]}" -ne 1 ] || [ "${actual[0],,}" != "$expected" ]; then
+            echo '::error::最终 APK 的签名证书与预期不符。'
+            exit 1
+          fi
 
       - name: 创建 GitHub Release 并上传 APK
         uses: softprops/action-gh-release@v2
         with:
           name: "${{ github.ref_name }}"
           files: |
-            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+          fail_on_unmatched_files: true
           generate_release_notes: true

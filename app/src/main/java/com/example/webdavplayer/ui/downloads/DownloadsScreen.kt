@@ -45,7 +45,9 @@ fun DownloadsScreen(
     onPlay: ((CachedMedia) -> Unit)? = null,
 ) {
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val totalSize = remember(downloads) { FileFormatter.formatSize(downloads.sumOf { it.size.coerceAtLeast(0L) }) }
     val error by viewModel.error.collectAsStateWithLifecycle()
+    val recovering by viewModel.recovering.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var toDelete by remember { mutableStateOf<CachedMedia?>(null) }
     LaunchedEffect(error) {
@@ -90,14 +92,21 @@ fun DownloadsScreen(
                             Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.OfflinePin, null, modifier = Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
                                 Column {
-                                    Text("${downloads.size} 个文件 · ${FileFormatter.formatSize(downloads.sumOf { it.size.coerceAtLeast(0L) })}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                                    Text("${downloads.size} 个文件 · $totalSize", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
                                     Text("删除仅移除离线副本，保留服务器原文件", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
                                 }
                             }
                         }
                     }
                     items(downloads, key = { it.id }) { item ->
-                        DownloadRow(item = item, onPlay = onPlay?.let { play -> { play(item) } }, onDelete = { toDelete = item }, modifier = Modifier.animateItemPlacement())
+                        DownloadRow(
+                            item = item,
+                            onPlay = if (item.localPath == null) null else onPlay?.let { play -> { play(item) } },
+                            onDelete = { toDelete = item },
+                            onRecover = if (item.localPath == null) ({ viewModel.redownload(item) }) else null,
+                            recovering = item.id in recovering,
+                            modifier = Modifier.animateItemPlacement(),
+                        )
                     }
                 }
             }
@@ -118,7 +127,7 @@ fun DownloadsScreen(
 }
 
 @Composable
-private fun DownloadRow(item: CachedMedia, onPlay: (() -> Unit)?, onDelete: () -> Unit, modifier: Modifier = Modifier) {
+private fun DownloadRow(item: CachedMedia, onPlay: (() -> Unit)?, onDelete: () -> Unit, onRecover: (() -> Unit)?, recovering: Boolean, modifier: Modifier = Modifier) {
     val dateFormatter = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
     MediaCard(onClick = onPlay, modifier = modifier) {
         Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
@@ -127,8 +136,12 @@ private fun DownloadRow(item: CachedMedia, onPlay: (() -> Unit)?, onDelete: () -
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(item.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text("${FileFormatter.formatSize(item.size)} · ${dateFormatter.format(Date(item.downloadedAt))}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (onRecover != null) Text("需重新下载以恢复离线播放，原文件已保留", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (onPlay != null) IconButton(onClick = onPlay) { Icon(Icons.Default.PlayArrow, "播放${item.name}", tint = MaterialTheme.colorScheme.primary) }
-        IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, "移除${item.name}的离线副本", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (onRecover != null) TextButton(onClick = onRecover, enabled = !recovering) {
+            Text(if (recovering) "下载中…" else "重新下载")
+        }
+        if (onRecover == null) IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, "移除${item.name}的离线副本", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }

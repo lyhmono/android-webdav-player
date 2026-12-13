@@ -14,11 +14,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okio.Source
-import okio.buffer
-import okio.sink
 import okio.source
-import java.io.File
 import java.net.URLConnection
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -92,22 +90,20 @@ class SardineWebDavClient @Inject constructor(
             .retryOnConnectionFailure(true)
             .callTimeout(0, TimeUnit.MILLISECONDS)
 
+        val origin = config.baseUrl.toHttpUrl()
         when (config.authType) {
-            AuthType.BASIC -> builder.addInterceptor(
-                BasicAuthInterceptor(config.username, config.encryptedPassword),
+            AuthType.BASIC -> builder.addNetworkInterceptor(
+                BasicAuthInterceptor(config.username, config.encryptedPassword, origin),
             )
             AuthType.DIGEST -> builder.authenticator(
-                WebDavAuthenticator(config.username, config.encryptedPassword, AuthType.DIGEST),
+                WebDavAuthenticator(config.username, config.encryptedPassword, AuthType.DIGEST, origin),
             )
             AuthType.NONE -> { /* 无鉴权 */ }
         }
-
+        builder.addNetworkInterceptor(OriginBoundAuthInterceptor(origin))
         val sslContext = SelfSignedTrustManager.buildSslContext(trustManager)
         builder.sslSocketFactory(sslContext.socketFactory, trustManager)
-        if (config.trustSelfSigned) {
-            // 自签场景：主机名常与证书 CN 不一致，信任由指纹校验承担。
-            builder.hostnameVerifier { _, _ -> true }
-        }
+        builder.hostnameVerifier(ServerHostnameVerifier(origin.host, trustManager, STANDARD_HOSTNAME_VERIFIER))
         return builder.build()
     }
 
@@ -157,18 +153,7 @@ class SardineWebDavClient @Inject constructor(
             withContext(Dispatchers.IO) {
                 val url = resolve(path)
                 val contentType = guessContentType(path)
-                guard("PUT $url") {
-                    // Sardine 的 put 只接受 byte[] 或 File。大文件直接落临时文件再上传，
-                    // 避免旧实现 `Buffer().writeAll(source).readByteArray()` 把整个视频读进内存
-                    // 造成 OOM（旧实现等于把内容复制两遍：Buffer + ByteArray）。
-                    val temp = File.createTempFile("upload_", ".bin")
-                    try {
-                        temp.sink().buffer().use { sink -> sink.writeAll(source) }
-                        OkHttpSardine(client).put(url, temp, contentType)
-                    } finally {
-                        temp.delete()
-                    }
-                }
+                guard("PUT $url") { uploadStaged(client, url, source, size, contentType) }
             }
 
         override suspend fun rename(from: String, to: String) = withContext(Dispatchers.IO) {
@@ -181,9 +166,7 @@ class SardineWebDavClient @Inject constructor(
         }
 
         override suspend fun move(from: String, to: String) = withContext(Dispatchers.IO) {
-            // [to] 为目标目录相对路径，文件名取自 [from]
-            val name = WebDavPath.nameOf(from)
-            val dest = if (to == "/") "/$name" else "$to/$name"
+            val dest = WebDavPath.moveDestination(from, to)
             guard("MOVE $from -> $dest") {
                 OkHttpSardine(client).move(resolve(from), resolve(dest))
             }
@@ -230,14 +213,7 @@ class SardineWebDavClient @Inject constructor(
     }
 
     private fun mapResource(res: DavResource, serverId: String, parentPath: String): RemoteFile {
-        val href = res.href?.toString() ?: ""
-        // 目录 href 常以 '/' 结尾（/dav/xxx/ 或完整 URL），直接取最后一段会得到空串并退回整个 href，
-        // 导致把 /dav 前缀拼进浏览路径（/dav/dav/...）；且名称是 URL 编码（%XX）会显示乱码。
-        // 统一处理：去末尾斜杠 -> URL 解码 -> 取最后一段作为显示名。
-        val decodedHref = runCatching {
-            java.net.URLDecoder.decode(href.trimEnd('/'), Charsets.UTF_8.name())
-        }.getOrDefault(href.trimEnd('/'))
-        val name = decodedHref.substringAfterLast('/').ifEmpty { decodedHref }
+        val name = WebDavPath.nameFromHref(res.href?.toString().orEmpty())
         val contentType = res.contentType ?: ""
         return RemoteFile(
             id = "$serverId:$parentPath/$name",
@@ -257,6 +233,7 @@ class SardineWebDavClient @Inject constructor(
         URLConnection.guessContentTypeFromName(path) ?: "application/octet-stream"
 
     private companion object {
+        val STANDARD_HOSTNAME_VERIFIER = OkHttpClient().hostnameVerifier
         const val CONNECT_TIMEOUT_SECONDS = 30L
         const val READ_TIMEOUT_SECONDS = 60L
         const val WRITE_TIMEOUT_SECONDS = 60L

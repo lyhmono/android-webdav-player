@@ -76,17 +76,21 @@ fun SettingsScreen(
     playerVm: PlayerViewModel,
     playlistVm: PlaylistViewModel,
     viewModel: SettingsViewModel = hiltViewModel(),
+    appearanceViewModel: com.example.webdavplayer.ui.theme.AppearanceViewModel = hiltViewModel(),
+    onBack: () -> Unit = { navController.popBackStack() },
+    onOpenDownloads: () -> Unit = { navController.navigate("downloads") { launchSingleTop = true } },
 ) {
     val preferences by viewModel.playbackPreferences.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
+    val readFailed by viewModel.readFailed.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val certs by viewModel.certs.collectAsStateWithLifecycle()
     val downloadDir by viewModel.downloadDir.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var showDirectoryDialog by remember { mutableStateOf(false) }
     var certToRemove by remember { mutableStateOf<TrustedCert?>(null) }
-    val controlsEnabled = !isLoading && !isSaving
+    val controlsEnabled = !isLoading && !isSaving && !readFailed
 
     LaunchedEffect(errorMessage) {
         errorMessage?.let { message ->
@@ -102,7 +106,7 @@ fun SettingsScreen(
             TopAppBar(
                 title = { Text("设置") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
+                    IconButton(onClick = onBack) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "返回")
                     }
                 },
@@ -127,6 +131,9 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+                item(key = "appearance") {
+                    AppearanceSettings(appearanceViewModel)
                 }
                 item(key = "engine") {
                     Surface(
@@ -158,6 +165,7 @@ fun SettingsScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             when {
+                                readFailed -> "播放设置读取失败，已暂停修改。"
                                 isLoading -> "正在读取播放设置…"
                                 isSaving -> "正在保存播放设置…"
                                 else -> "播放设置自动保存；调整缓冲或解码选项会重建当前播放器。"
@@ -165,6 +173,11 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (readFailed) {
+                            TextButton(onClick = { viewModel.retryLoadPlaybackPreferences() }) {
+                                Text("重试读取播放设置")
+                            }
+                        }
                         if (isLoading || isSaving) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
@@ -251,7 +264,7 @@ fun SettingsScreen(
                         icon = Icons.Default.Download,
                     ) {
                         Surface(
-                            onClick = { navController.navigate("downloads") { launchSingleTop = true } },
+                            onClick = onOpenDownloads,
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                             shape = MaterialTheme.shapes.medium,
                         ) {

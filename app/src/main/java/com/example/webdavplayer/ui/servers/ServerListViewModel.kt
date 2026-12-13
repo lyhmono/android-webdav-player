@@ -1,35 +1,58 @@
 package com.example.webdavplayer.ui.servers
 
 import androidx.lifecycle.ViewModel
-import dagger.hilt.android.lifecycle.HiltViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.webdavplayer.domain.model.ServerConfig
 import com.example.webdavplayer.domain.usecase.ManageServerUseCase
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-/** 服务器列表页 ViewModel（§6 T10 + C5）。 */
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class ServerListViewModel @Inject constructor(
     private val manageServer: ManageServerUseCase,
 ) : ViewModel() {
+    private val reload = MutableStateFlow(0)
+    private val _error = MutableStateFlow<String?>(null)
+    val error = _error.asStateFlow()
 
-    val servers: StateFlow<List<ServerConfig>> = manageServer.observeServers()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val servers: StateFlow<List<ServerConfig>> = reload.flatMapLatest {
+        manageServer.observeServers()
+            .onEach { _error.value = null }
+            .catch { _error.value = "读取服务器配置失败，原配置已保留。请重启应用后重试。" }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    /** C5：当前服务器 id，用于列表标记“当前”。 */
     val currentServerId: StateFlow<String?> = manageServer.observeCurrentServerId()
+        .catch { _error.value = "读取当前媒体源失败，请重试。" }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    fun removeServer(id: String) = viewModelScope.launch {
-        manageServer.removeServer(id)
+    fun retryLoad() { reload.value += 1 }
+
+    fun removeServer(id: String) = runOperation { manageServer.removeServer(id) }
+
+    fun selectServer(id: String, onSelected: () -> Unit = {}) = runOperation {
+        manageServer.selectServer(id)
+        onSelected()
     }
 
-    /** C5：记住当前服务器（供播放列表按归属过滤），随后由 UI 导航到 browse/{id}。 */
-    fun selectServer(id: String) = viewModelScope.launch {
-        manageServer.selectServer(id)
+    private fun runOperation(block: suspend () -> Unit) = viewModelScope.launch {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            _error.value = "媒体源操作失败，请重试。"
+        }
     }
 }

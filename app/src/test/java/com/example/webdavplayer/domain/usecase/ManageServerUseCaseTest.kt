@@ -13,6 +13,9 @@ import com.example.webdavplayer.domain.repository.PlaylistRepository
 import com.example.webdavplayer.domain.repository.ServerRepository
 import com.example.webdavplayer.domain.repository.SettingsRepository
 import com.example.webdavplayer.domain.repository.TrustedCertRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
@@ -52,7 +55,8 @@ class ManageServerUseCaseTest {
         override fun observeAll() = emptyFlow<List<ServerConfig>>()
         override suspend fun getAll() = emptyList<ServerConfig>()
         override suspend fun getById(id: String) = null
-        override suspend fun save(config: ServerConfig) {}
+        var beforeSave: suspend () -> Unit = {}
+        override suspend fun save(config: ServerConfig) { beforeSave() }
         override suspend fun delete(id: String) {}
         override suspend fun connect(config: ServerConfig) = Result.success(Unit)
     }
@@ -130,4 +134,44 @@ class ManageServerUseCaseTest {
         assertEquals(listOf("srv1"), playlist.clearedServers)
         assertEquals(listOf("srv1"), progress.clearedServers)
     }
+
+    private fun config(id: String) = ServerConfig(
+        id, id, "https://example.invalid", "user", "password",
+        com.example.webdavplayer.domain.model.AuthType.BASIC, false, 1L,
+    )
+
+    @Test
+    fun saveAndSelect_waitsForSuccessfulSaveBeforeChangingActiveSource() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val commit = CompletableDeferred<Unit>()
+        val servers = FakeServers().apply { beforeSave = { entered.complete(Unit); commit.await() } }
+        val settings = FakeSettings().apply { setCurrentServerId("A") }
+        val useCase = ManageServerUseCase(servers, FakeCerts(), settings, FakePlaylist(), FakeProgress())
+        val job = launch { useCase.saveAndSelectServer(config("B")) }
+        try {
+            withTimeout(5000) { entered.await() }
+            assertEquals("A", settings.getCurrentServerId())
+            commit.complete(Unit)
+            withTimeout(5000) { job.join() }
+            assertEquals("B", settings.getCurrentServerId())
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun saveAndSelect_failedSaveKeepsPreviouslySelectedSource() = runBlocking {
+        val failure = java.io.IOException("injected storage failure")
+        val servers = FakeServers().apply { beforeSave = { throw failure } }
+        val settings = FakeSettings().apply { setCurrentServerId("A") }
+        val useCase = ManageServerUseCase(servers, FakeCerts(), settings, FakePlaylist(), FakeProgress())
+        try {
+            useCase.saveAndSelectServer(config("B"))
+            org.junit.Assert.fail("Expected storage failure")
+        } catch (actual: java.io.IOException) {
+            org.junit.Assert.assertSame(failure, actual)
+        }
+        assertEquals("A", settings.getCurrentServerId())
+    }
+
 }

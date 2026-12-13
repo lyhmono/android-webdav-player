@@ -41,17 +41,19 @@ fun ServerListScreen(
     playerVm: PlayerViewModel,
     playlistVm: PlaylistViewModel,
     viewModel: ServerListViewModel = hiltViewModel(),
+    onOpenTab: (String) -> Unit = { navController.navigate(it) },
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val currentId by viewModel.currentServerId.collectAsStateWithLifecycle()
+    val loadError by viewModel.error.collectAsStateWithLifecycle()
     var toDelete by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         topBar = {
             MediaTopBar {
                 Text("媒体空间", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(start = 8.dp))
-                IconButton(onClick = { navController.navigate("downloads") }) { Icon(Icons.Default.OfflinePin, "离线媒体") }
-                IconButton(onClick = { navController.navigate("settings") }) { Icon(Icons.Default.Settings, "设置") }
+                IconButton(onClick = { onOpenTab("downloads") }) { Icon(Icons.Default.OfflinePin, "离线媒体") }
+                IconButton(onClick = { onOpenTab("settings") }) { Icon(Icons.Default.Settings, "设置") }
                 IconButton(onClick = { navController.navigate("log") }) { Icon(Icons.Default.Info, "诊断日志") }
             }
         },
@@ -65,9 +67,18 @@ fun ServerListScreen(
     ) { padding ->
         // Cross-fade between the empty state and the list so adding the first server
         // does not pop the whole screen.
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            loadError?.let { message ->
+                Surface(color = MaterialTheme.colorScheme.errorContainer) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(message, Modifier.weight(1f), color = MaterialTheme.colorScheme.onErrorContainer)
+                        TextButton(onClick = { viewModel.retryLoad() }) { Text("重试") }
+                    }
+                }
+            }
         AnimatedContent(
             targetState = servers.isEmpty(),
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier.weight(1f),
             transitionSpec = {
                 fadeIn(tween(220, easing = FastOutSlowInEasing)) togetherWith
                     fadeOut(tween(140, easing = FastOutSlowInEasing))
@@ -80,11 +91,11 @@ fun ServerListScreen(
                         Icon(Icons.Default.CloudQueue, null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                     Spacer(Modifier.height(24.dp))
-                    Text("连接你的媒体库", style = MaterialTheme.typography.headlineSmall)
+                    Text(if (loadError == null) "连接你的媒体库" else "暂时无法读取媒体源", style = MaterialTheme.typography.headlineSmall)
                     Spacer(Modifier.height(8.dp))
                     Text("添加 WebDAV 媒体源，在这里浏览和播放云端视频、音乐与图片。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(24.dp))
-                    Button(onClick = { navController.navigate("server_config") }) {
+                    Button(onClick = { navController.navigate("server_config") }, enabled = loadError == null) {
                         Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("添加第一个媒体源")
                     }
                 }
@@ -104,7 +115,7 @@ fun ServerListScreen(
                         ServerRow(
                             server = server,
                             isCurrent = server.id == currentId,
-                            onOpen = { viewModel.selectServer(server.id); navController.navigate("browse/${server.id}") },
+                            onOpen = { viewModel.selectServer(server.id) { navController.navigate("browse/${server.id}") } },
                             onEdit = { navController.navigate("server_config?serverId=${server.id}") },
                             onDelete = { toDelete = server.id },
                             modifier = Modifier.animateItemPlacement(),
@@ -112,6 +123,7 @@ fun ServerListScreen(
                     }
                 }
             }
+        }
         }
     }
 

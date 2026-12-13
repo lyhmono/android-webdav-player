@@ -5,6 +5,8 @@ import com.example.webdavplayer.data.local.ServerConfigStore
 import com.example.webdavplayer.data.remote.WebDavClient
 import com.example.webdavplayer.domain.model.ServerConfig
 import com.example.webdavplayer.domain.repository.ServerRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -18,18 +20,18 @@ class ServerRepositoryImpl @Inject constructor(
 
     override fun observeAll(): Flow<List<ServerConfig>> = store.observe()
 
-    override suspend fun getAll(): List<ServerConfig> = store.loadAll()
+    override suspend fun getAll(): List<ServerConfig> = withContext(Dispatchers.IO) { store.loadAll() }
 
-    override suspend fun getById(id: String): ServerConfig? =
+    override suspend fun getById(id: String): ServerConfig? = withContext(Dispatchers.IO) {
         store.loadAll().firstOrNull { it.id == id }
-
-    override suspend fun save(config: ServerConfig) {
-        val list = store.loadAll().filterNot { it.id == config.id } + config
-        store.saveAll(list)
     }
 
-    override suspend fun delete(id: String) {
-        store.saveAll(store.loadAll().filterNot { it.id == id })
+    override suspend fun save(config: ServerConfig) = withContext(Dispatchers.IO) {
+        store.update { list -> list.filterNot { it.id == config.id } + config }
+    }
+
+    override suspend fun delete(id: String) = withContext(Dispatchers.IO) {
+        store.update { list -> list.filterNot { it.id == id } }
     }
 
     override suspend fun connect(config: ServerConfig): Result<Unit> =

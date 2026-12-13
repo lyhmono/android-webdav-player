@@ -17,6 +17,12 @@ import com.example.webdavplayer.domain.repository.BrowseRepository
 import com.example.webdavplayer.domain.repository.ServerRepository
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
 import okio.Source
 import org.junit.Assert.assertEquals
@@ -49,12 +55,14 @@ class BrowseRepositoryStaleRefreshTest {
 
     private class FakeRemoteFileDao : RemoteFileDao {
         private val counts = mutableMapOf<Pair<String, String>, Int>()
+        var lastNames: List<String> = emptyList()
 
         fun setCount(serverId: String, parentPath: String, n: Int) {
             counts[serverId to parentPath] = n
         }
 
         override suspend fun upsertAll(list: List<RemoteFileEntity>) {
+            lastNames = list.map { it.name }
             if (list.isNotEmpty()) {
                 val e = list.first()
                 counts[e.serverId to e.parentPath] = list.size
@@ -84,8 +92,17 @@ class BrowseRepositoryStaleRefreshTest {
             counts[serverId to parentPath] ?: 0
     }
 
-    private class FakeDirectoryMetaDao : DirectoryMetaDao {
+    private class FakeDirectoryMetaDao(private val files: FakeRemoteFileDao) : DirectoryMetaDao {
         private val store = mutableMapOf<String, DirectoryMetaEntity>()
+        var rejectClear = false
+        val rejectPaths = mutableSetOf<String>()
+        val clearAttempts = mutableListOf<String>()
+
+        override suspend fun clearSnapshotFiles(serverId: String, parentPath: String) =
+            files.clearDirectory(serverId, parentPath)
+
+        override suspend fun insertSnapshotFiles(files: List<RemoteFileEntity>) =
+            this.files.upsertAll(files)
 
         override suspend fun upsert(meta: DirectoryMetaEntity) {
             store[meta.id] = meta
@@ -95,6 +112,8 @@ class BrowseRepositoryStaleRefreshTest {
             store["$serverId::$parentPath"]
 
         override suspend fun clearDirectory(serverId: String, parentPath: String) {
+            clearAttempts += parentPath
+            if (rejectClear || parentPath in rejectPaths) throw java.io.IOException("invalidation fixture: $parentPath")
             store.remove("$serverId::$parentPath")
         }
 
@@ -106,6 +125,8 @@ class BrowseRepositoryStaleRefreshTest {
     private class FakeWebDavClient : WebDavClient {
         var listDirectoryCallCount = 0
         var listDirectoryResult: List<RemoteFile> = emptyList()
+        var onList: (suspend (String) -> List<RemoteFile>)? = null
+        var onMove: (suspend () -> Unit)? = null
 
         override suspend fun connect(config: ServerConfig): WebDavSession = session
 
@@ -118,7 +139,7 @@ class BrowseRepositoryStaleRefreshTest {
 
             override suspend fun listDirectory(path: String, depth: Int): List<RemoteFile> {
                 listDirectoryCallCount++
-                return listDirectoryResult
+                return onList?.invoke(path) ?: listDirectoryResult
             }
 
             override suspend fun openStream(path: String): Source =
@@ -126,7 +147,7 @@ class BrowseRepositoryStaleRefreshTest {
 
             override suspend fun upload(path: String, source: Source, size: Long?) = Unit
             override suspend fun rename(from: String, to: String) = Unit
-            override suspend fun move(from: String, to: String) = Unit
+            override suspend fun move(from: String, to: String) { onMove?.invoke() }
             override suspend fun delete(path: String) = Unit
             override fun httpClient(): OkHttpClient = OkHttpClient()
             override fun streamingHttpClient(): OkHttpClient = OkHttpClient()
@@ -148,7 +169,7 @@ class BrowseRepositoryStaleRefreshTest {
     fun refreshIfStale_whenFreshAndNonEmpty_doesNotHitNetwork() = runBlocking {
         val client = FakeWebDavClient()
         val files = FakeRemoteFileDao().apply { setCount("s1", "/", 3) }
-        val meta = FakeDirectoryMetaDao().apply {
+        val meta = FakeDirectoryMetaDao(files).apply {
             upsert(DirectoryMetaEntity("s1::/", "s1", "/", System.currentTimeMillis()))
         }
         val repo = BrowseRepositoryImpl(client, files, meta, FakeServerRepository())
@@ -163,7 +184,7 @@ class BrowseRepositoryStaleRefreshTest {
     fun refreshIfStale_whenNoMeta_triggersRefreshAndRecordsTimestamp() = runBlocking {
         val client = FakeWebDavClient().apply { listDirectoryResult = listOf(sampleFile("a.mp4")) }
         val files = FakeRemoteFileDao()
-        val meta = FakeDirectoryMetaDao()
+        val meta = FakeDirectoryMetaDao(files)
         val repo = BrowseRepositoryImpl(client, files, meta, FakeServerRepository())
 
         repo.refreshIfStale("s1", "/")
@@ -176,7 +197,7 @@ class BrowseRepositoryStaleRefreshTest {
     fun refreshIfStale_whenStaleMeta_triggersRefresh() = runBlocking {
         val client = FakeWebDavClient().apply { listDirectoryResult = listOf(sampleFile("a.mp4")) }
         val files = FakeRemoteFileDao().apply { setCount("s1", "/", 3) }
-        val meta = FakeDirectoryMetaDao().apply {
+        val meta = FakeDirectoryMetaDao(files).apply {
             // 10 分钟前刷新，超过默认 5 分钟 TTL
             upsert(DirectoryMetaEntity("s1::/", "s1", "/", System.currentTimeMillis() - 10 * 60 * 1000))
         }
@@ -191,7 +212,7 @@ class BrowseRepositoryStaleRefreshTest {
     fun refreshIfStale_whenEmptyCache_triggersRefresh() = runBlocking {
         val client = FakeWebDavClient().apply { listDirectoryResult = listOf(sampleFile("a.mp4")) }
         val files = FakeRemoteFileDao().apply { setCount("s1", "/", 0) }
-        val meta = FakeDirectoryMetaDao().apply {
+        val meta = FakeDirectoryMetaDao(files).apply {
             upsert(DirectoryMetaEntity("s1::/", "s1", "/", System.currentTimeMillis()))
         }
         val repo = BrowseRepositoryImpl(client, files, meta, FakeServerRepository())
@@ -207,7 +228,7 @@ class BrowseRepositoryStaleRefreshTest {
             listDirectoryResult = listOf(sampleFile("a.mp4"), sampleFile("b.mp4"))
         }
         val files = FakeRemoteFileDao()
-        val meta = FakeDirectoryMetaDao()
+        val meta = FakeDirectoryMetaDao(files)
         val repo = BrowseRepositoryImpl(client, files, meta, FakeServerRepository())
 
         repo.refreshDirectory("s1", "/")
@@ -222,7 +243,7 @@ class BrowseRepositoryStaleRefreshTest {
     fun invalidateDirectory_makesCacheStale_andRefreshIfStaleRefetches() = runBlocking {
         val client = FakeWebDavClient().apply { listDirectoryResult = listOf(sampleFile("a.mp4")) }
         val files = FakeRemoteFileDao().apply { setCount("s1", "/", 3) }
-        val meta = FakeDirectoryMetaDao().apply {
+        val meta = FakeDirectoryMetaDao(files).apply {
             upsert(DirectoryMetaEntity("s1::/", "s1", "/", System.currentTimeMillis()))
         }
         val repo = BrowseRepositoryImpl(client, files, meta, FakeServerRepository())
@@ -238,5 +259,199 @@ class BrowseRepositoryStaleRefreshTest {
         // 下次进入应触发重新拉取。
         repo.refreshIfStale("s1", "/")
         assertEquals("失效后 refreshIfStale 应重新打 PROPFIND", 1, client.listDirectoryCallCount)
+    }
+
+    @Test
+    fun lateOlderRefreshCannotOverwriteNewerSnapshot() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        val client = FakeWebDavClient().apply {
+            onList = {
+                if (calls.getAndIncrement() == 0) {
+                    entered.complete(Unit)
+                    release.await()
+                    listOf(sampleFile("old.mp4"))
+                } else listOf(sampleFile("new.mp4"))
+            }
+        }
+        val files = FakeRemoteFileDao()
+        val meta = FakeDirectoryMetaDao(files)
+        val repo = BrowseRepositoryImpl(client, files, meta, FakeServerRepository())
+        val old = async { repo.refreshDirectory("s1", "/") }
+        entered.await()
+        repo.refreshDirectory("s1", "/")
+        val newTimestamp = meta.get("s1", "/")!!.lastRefreshedAt
+        release.complete(Unit)
+        old.await()
+        assertEquals(listOf("new.mp4"), files.lastNames)
+        assertEquals(newTimestamp, meta.get("s1", "/")!!.lastRefreshedAt)
+    }
+
+    @Test
+    fun invalidationRejectsAlreadyInFlightResponse() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val client = FakeWebDavClient().apply {
+            onList = {
+                entered.complete(Unit)
+                release.await()
+                listOf(sampleFile("stale.mp4"))
+            }
+        }
+        val files = FakeRemoteFileDao()
+        val meta = FakeDirectoryMetaDao(files)
+        val repo = BrowseRepositoryImpl(client, files, meta, FakeServerRepository())
+        val request = async { repo.refreshDirectory("s1", "/") }
+        entered.await()
+        repo.invalidateDirectory("s1", "/")
+        release.complete(Unit)
+        request.await()
+        assertEquals(emptyList<String>(), files.lastNames)
+        assertEquals(null, meta.get("s1", "/"))
+    }
+
+    @Test
+    fun moveInvalidatesDestinationDirectoryAndKeepsItsParent() = runBlocking {
+        val files = FakeRemoteFileDao()
+        val meta = FakeDirectoryMetaDao(files)
+        listOf("/", "/A", "/B").forEach {
+            meta.upsert(DirectoryMetaEntity("s1::$it", "s1", it, 123L))
+        }
+        val repo = BrowseRepositoryImpl(FakeWebDavClient(), files, meta, FakeServerRepository())
+        repo.move("s1", "/A/movie.mp4", "/B/")
+        assertEquals(null, meta.get("s1", "/A"))
+        assertEquals(null, meta.get("s1", "/B"))
+        assertNotNull(meta.get("s1", "/"))
+    }
+
+    @Test
+    fun moveTriesBothInvalidationsAndPreservesTheFirstFailure() = runBlocking {
+        for (failureKind in 0..2) for (failTarget in listOf(false, true)) {
+            val remoteFailure: Throwable? = when (failureKind) {
+                1 -> java.io.IOException("remote fixture")
+                2 -> kotlinx.coroutines.CancellationException("cancelled remote fixture")
+                else -> null
+            }
+            val files = FakeRemoteFileDao().apply {
+                setCount("s1", "/A", 1)
+                setCount("s1", "/B", 1)
+            }
+            val meta = FakeDirectoryMetaDao(files).apply {
+                listOf("/A", "/B").forEach {
+                    upsert(DirectoryMetaEntity("s1::$it", "s1", it, System.currentTimeMillis()))
+                }
+                rejectPaths += "/A"
+                if (failTarget) rejectPaths += "/B"
+            }
+            val client = FakeWebDavClient().apply {
+                onMove = { remoteFailure?.let { throw it } }
+            }
+            val repo = BrowseRepositoryImpl(client, files, meta, FakeServerRepository())
+            val observed = try {
+                repo.move("s1", "/A/movie.mp4", "/B")
+                throw AssertionError("source invalidation must fail")
+            } catch (error: Throwable) { error }
+            assertEquals(listOf("/A", "/B"), meta.clearAttempts)
+            assertTrue(!repo.isCacheFresh("s1", "/A"))
+            assertTrue(!repo.isCacheFresh("s1", "/B"))
+            assertEquals(null, repo.getLastRefreshedAt("s1", "/A"))
+            assertEquals(null, repo.getLastRefreshedAt("s1", "/B"))
+            if (!failTarget) assertEquals(null, meta.get("s1", "/B"))
+            if (remoteFailure != null) {
+                assertTrue("original remote error must be preserved", observed === remoteFailure)
+                assertEquals(if (failTarget) 2 else 1, observed.suppressed.size)
+                assertEquals("invalidation fixture: /A", observed.suppressed[0].message)
+            } else {
+                assertEquals("invalidation fixture: /A", observed.message)
+                assertEquals(if (failTarget) 1 else 0, observed.suppressed.size)
+            }
+            if (failTarget) assertEquals("invalidation fixture: /B", observed.suppressed.last().message)
+        }
+    }
+
+    @Test
+    fun cancelledMoveStillAttemptsBothInvalidationsAndPreservesCancellation() = runBlocking {
+        withTimeout(5_000) {
+            val entered = CompletableDeferred<Unit>()
+            val remoteCancellation = CompletableDeferred<Throwable>()
+            val observedFailure = CompletableDeferred<Throwable>()
+            val files = FakeRemoteFileDao().apply {
+                setCount("s1", "/A", 1)
+                setCount("s1", "/B", 1)
+            }
+            val meta = FakeDirectoryMetaDao(files).apply {
+                listOf("/A", "/B").forEach {
+                    upsert(DirectoryMetaEntity("s1::$it", "s1", it, System.currentTimeMillis()))
+                    rejectPaths += it
+                }
+            }
+            val client = FakeWebDavClient().apply {
+                onMove = {
+                    entered.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        remoteCancellation.complete(error)
+                        throw error
+                    }
+                }
+            }
+            val repo = BrowseRepositoryImpl(client, files, meta, FakeServerRepository())
+            val request = launch {
+                val error = try {
+                    repo.move("s1", "/A/movie.mp4", "/B")
+                    AssertionError("cancelled MOVE must fail")
+                } catch (failure: Throwable) { failure }
+                observedFailure.complete(error)
+            }
+            entered.await()
+            request.cancel(kotlinx.coroutines.CancellationException("real job cancellation fixture"))
+            val observed = observedFailure.await()
+            request.join()
+            assertTrue(request.isCancelled)
+            assertTrue("preserve cancellation caught in the remote call", observed === remoteCancellation.await())
+            assertEquals(listOf("/A", "/B"), meta.clearAttempts)
+            assertEquals(listOf("invalidation fixture: /A", "invalidation fixture: /B"),
+                observed.suppressed.map { it.message })
+            for (path in listOf("/A", "/B")) {
+                assertTrue(!repo.isCacheFresh("s1", path))
+                assertEquals(null, repo.getLastRefreshedAt("s1", path))
+                assertNotNull("fixture keeps persisted meta when clear fails", meta.get("s1", path))
+            }
+        }
+    }
+
+    @Test
+    fun failedInvalidationCannotLeaveInMemoryFreshnessTrue() = runBlocking {
+        val files = FakeRemoteFileDao().apply { setCount("s1", "/", 2) }
+        val meta = FakeDirectoryMetaDao(files).apply {
+            upsert(DirectoryMetaEntity("s1::/", "s1", "/", System.currentTimeMillis()))
+        }
+        val repo = BrowseRepositoryImpl(FakeWebDavClient(), files, meta, FakeServerRepository())
+        assertTrue(repo.isCacheFresh("s1", "/"))
+        meta.rejectClear = true
+        try {
+            repo.invalidateDirectory("s1", "/")
+            throw AssertionError("expected invalidation fixture failure")
+        } catch (_: java.io.IOException) { }
+        assertTrue(!repo.isCacheFresh("s1", "/"))
+        assertEquals(null, repo.getLastRefreshedAt("s1", "/"))
+    }
+
+    @Test
+    fun failedRefreshInvalidatesFreshnessWithoutClearingExistingRows() = runBlocking {
+        val files = FakeRemoteFileDao().apply { setCount("s1", "/", 2) }
+        val meta = FakeDirectoryMetaDao(files).apply {
+            upsert(DirectoryMetaEntity("s1::/", "s1", "/", 123L))
+        }
+        val client = FakeWebDavClient().apply { onList = { throw java.io.IOException("fixture") } }
+        val repo = BrowseRepositoryImpl(client, files, meta, FakeServerRepository())
+        try {
+            repo.refreshDirectory("s1", "/")
+            throw AssertionError("expected fixture failure")
+        } catch (_: java.io.IOException) { }
+        assertEquals(2, files.countDirectory("s1", "/"))
+        assertEquals(null, meta.get("s1", "/"))
     }
 }

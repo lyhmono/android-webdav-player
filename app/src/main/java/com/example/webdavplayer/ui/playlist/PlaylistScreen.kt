@@ -10,7 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -43,14 +43,29 @@ import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlaylistScreen(navController: NavHostController, playerVm: PlayerViewModel, playlistVm: PlaylistViewModel) {
+fun PlaylistScreen(
+    navController: NavHostController,
+    playerVm: PlayerViewModel,
+    playlistVm: PlaylistViewModel,
+    onBack: () -> Unit = { navController.popBackStack() },
+    onOpenLibrary: () -> Unit = { navController.navigate("servers") { launchSingleTop = true } },
+) {
     val items by playlistVm.items.collectAsStateWithLifecycle()
     val mode by playlistVm.mode.collectAsStateWithLifecycle()
+    val error by playlistVm.error.collectAsStateWithLifecycle()
+    val readFailed by playlistVm.readFailed.collectAsStateWithLifecycle()
+    val snackbarHost = remember { SnackbarHostState() }
+    LaunchedEffect(error, readFailed) {
+        if (!readFailed) error?.let {
+            snackbarHost.showSnackbar(it)
+            playlistVm.clearError()
+        }
+    }
     val currentItemId by playerVm.currentItemId.collectAsStateWithLifecycle()
     val playerState by playerVm.state.collectAsStateWithLifecycle()
     val latestItems by rememberUpdatedState(items)
     val listState = rememberLazyListState()
-    var showClearConfirm by remember { mutableStateOf(false) }
+    var clearTarget by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var draggedId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(0f) }
     var dragStartCenter by remember { mutableStateOf(0f) }
@@ -69,23 +84,28 @@ fun PlaylistScreen(navController: NavHostController, playerVm: PlayerViewModel, 
         dragOffset = 0f
     }
 
-    Scaffold(topBar = {
+    Scaffold(snackbarHost = { SnackbarHost(snackbarHost) }, topBar = {
         TopAppBar(
             title = { Column {
                 Text("播放队列")
                 Text("${items.size} 个媒体 · ${modeLabel(mode)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } },
-            navigationIcon = { IconButton(onClick = { navController.popBackStack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
-            actions = { IconButton(onClick = { showClearConfirm = true }, enabled = items.isNotEmpty()) { Icon(Icons.Default.ClearAll, "清空队列") } },
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
+            actions = { IconButton(onClick = { items.firstOrNull()?.serverId?.let { clearTarget = it to items.size } }, enabled = items.isNotEmpty() && !readFailed) { Icon(Icons.Default.ClearAll, "清空队列") } },
         )
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            if (readFailed) {
+                Surface(color = MaterialTheme.colorScheme.errorContainer) {
+                    Text(error ?: "读取播放队列失败，请重新启动应用后重试。", Modifier.fillMaxWidth().padding(16.dp))
+                }
+            }
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 PlayMode.values().forEach { candidate ->
-                    FilterChip(selected = mode == candidate, onClick = { playlistVm.setMode(candidate) }, label = { Text(modeLabel(candidate)) })
+                    FilterChip(selected = mode == candidate, enabled = !readFailed, onClick = { playlistVm.setMode(candidate) }, label = { Text(modeLabel(candidate)) })
                 }
             }
             AnimatedContent(
@@ -97,7 +117,11 @@ fun PlaylistScreen(navController: NavHostController, playerVm: PlayerViewModel, 
                 },
                 label = "playlistContent",
             ) { isEmpty ->
-                if (isEmpty) {
+                if (readFailed && isEmpty) {
+                    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                        Text("播放队列暂不可用", style = MaterialTheme.typography.titleLarge)
+                    }
+                } else if (isEmpty) {
                     Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         Icon(Icons.Default.QueueMusic, null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(20.dp))
@@ -105,7 +129,7 @@ fun PlaylistScreen(navController: NavHostController, playerVm: PlayerViewModel, 
                         Spacer(Modifier.height(8.dp))
                         Text("在媒体库中播放文件，或打开目录菜单，将其中的视频加入队列。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(24.dp))
-                        Button(onClick = { navController.navigate("servers") { popUpTo("servers") { inclusive = true }; launchSingleTop = true } }) { Text("前往媒体库") }
+                        Button(onClick = onOpenLibrary) { Text("前往媒体库") }
                     }
                 } else {
                     Column(Modifier.fillMaxSize()) {
@@ -143,7 +167,7 @@ fun PlaylistScreen(navController: NavHostController, playerVm: PlayerViewModel, 
                                     // Use stable identity and the latest list at both gesture boundaries.
                                     // A pointerInput(Unit) closure would keep the original row index after reorder.
                                     dragModifier = Modifier.pointerInput(item.id) {
-                                        detectDragGestures(
+                                        detectVerticalDragGestures(
                                             onDragStart = {
                                                 draggedId = item.id
                                                 dragOffset = 0f
@@ -152,7 +176,7 @@ fun PlaylistScreen(navController: NavHostController, playerVm: PlayerViewModel, 
                                             },
                                             onDragEnd = { finishDrag(true) },
                                             onDragCancel = { finishDrag(false) },
-                                            onDrag = { change, amount -> change.consume(); dragOffset += amount.y },
+                                            onVerticalDrag = { change, amount -> change.consume(); dragOffset += amount },
                                         )
                                     },
                                 )
@@ -164,13 +188,13 @@ fun PlaylistScreen(navController: NavHostController, playerVm: PlayerViewModel, 
         }
     }
 
-    if (showClearConfirm) AlertDialog(
-        onDismissRequest = { showClearConfirm = false },
+    clearTarget?.let { (serverId, count) -> AlertDialog(
+        onDismissRequest = { clearTarget = null },
         title = { Text("清空播放队列？") },
-        text = { Text("将从队列移除全部 ${items.size} 个项目，媒体文件不会被删除。") },
-        confirmButton = { TextButton(onClick = { playlistVm.clear(); showClearConfirm = false }) { Text("清空", color = MaterialTheme.colorScheme.error) } },
-        dismissButton = { TextButton(onClick = { showClearConfirm = false }) { Text("保留") } },
-    )
+        text = { Text("将从此服务器的队列移除全部 $count 个项目，媒体文件不会被删除。") },
+        confirmButton = { TextButton(onClick = { playlistVm.clear(serverId); clearTarget = null }) { Text("清空", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = { clearTarget = null }) { Text("保留") } },
+    ) }
 }
 
 @Composable

@@ -128,7 +128,11 @@ internal class PlaybackSession(
         engine?.pause()
     }
 
-    fun seekTo(positionMs: Long) { engine?.seekTo(positionMs.coerceAtLeast(0L)) }
+    fun seekTo(positionMs: Long) {
+        val target = engine ?: return
+        target.seekTo(positionMs.coerceAtLeast(0L))
+        listener?.onProgress(target.getCurrentPosition(), target.getDurationMs())
+    }
 
     fun setSpeed(value: Float) {
         require(value.isFinite() && value in PlaybackPreferences.MIN_SPEED..PlaybackPreferences.MAX_SPEED)

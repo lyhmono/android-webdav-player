@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Keystore-bound credentials must not be restored without their device key. -->
+    <exclude domain="sharedpref" path="webdav_servers.xml" />
+    <exclude domain="sharedpref" path="webdav_servers_secure_v2.xml" />
+    <exclude domain="sharedpref" path="webdav_servers.xml.bak" />
+    <exclude domain="sharedpref" path="webdav_servers_secure_v2.xml.bak" />
+</full-backup-content>

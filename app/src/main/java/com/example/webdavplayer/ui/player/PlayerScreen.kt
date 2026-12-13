@@ -37,6 +37,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.text.CueGroup
+import androidx.media3.ui.SubtitleView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -67,6 +70,7 @@ fun PlayerScreen(
 ) {
     val title by playerVm.title.collectAsStateWithLifecycle()
     val state by playerVm.state.collectAsStateWithLifecycle()
+    val playRequested by playerVm.playRequested.collectAsStateWithLifecycle()
     val items by playerVm.items.collectAsStateWithLifecycle()
     val mode by playerVm.mode.collectAsStateWithLifecycle()
     val mediaType by playerVm.currentMediaType.collectAsStateWithLifecycle()
@@ -113,7 +117,7 @@ fun PlayerScreen(
         controlsVisible = true
     }
     LaunchedEffect(items, currentItemId) {
-        if (items.isNotEmpty() && items.none { it.id == currentItemId }) playerVm.playItem(items.first())
+        if (items.isNotEmpty() && currentItemId == null) playerVm.playItem(items.first())
     }
     LaunchedEffect(showControls, interactionToken, isPlaying, isVideo, menuExpanded, modeMenuExpanded, subtitlesVisible, scrubbing, speedMenuExpanded) {
         if (showControls && isPlaying && isVideo && !menuExpanded && !modeMenuExpanded &&
@@ -145,14 +149,18 @@ fun PlayerScreen(
                             val fitted = if (ratio >= availableRatio)
                                 Modifier.fillMaxWidth().aspectRatio(ratio)
                             else Modifier.fillMaxHeight().aspectRatio(ratio, matchHeightConstraintsFirst = true)
-                            PlayerSurface(player = player, surfaceType = SURFACE_TYPE_SURFACE_VIEW, modifier = fitted)
+                            Box(fitted) {
+                                PlayerSurface(player = player, surfaceType = SURFACE_TYPE_SURFACE_VIEW, modifier = Modifier.fillMaxSize())
+                                SubtitleLayer(player = player!!, modifier = Modifier.fillMaxSize())
+                            }
                         }
                         VideoGestureLayer(
                             modifier = Modifier.fillMaxSize(), isVideo = true,
                             gesturesEnabled = !showControls,
-                            onSeekBy = { delta ->
+                            currentPosition = { playerVm.position.value },
+                            onSeekTo = { target ->
                                 val duration = playerVm.duration.value
-                                if (duration > 0) playerVm.seekTo((playerVm.position.value + delta).coerceIn(0L, duration))
+                                if (duration > 0) playerVm.seekTo(target.coerceIn(0L, duration))
                             },
                             onToggleControls = { controlsVisible = !showControls; interactionToken++ },
                         )
@@ -186,7 +194,7 @@ fun PlayerScreen(
                 ) {
                     key(currentItemId) {
                         PlayerControls(
-                            title = title, isPlaying = isPlaying,
+                            title = title, isPlaying = if (state == PlaybackState.PREPARING) playRequested else isPlaying,
                             positionState = playerVm.position.collectAsStateWithLifecycle(),
                             durationState = playerVm.duration.collectAsStateWithLifecycle(),
                             currentSpeed = speed,
@@ -384,4 +392,31 @@ private fun SubtitleDialog(player: Player?, onDismiss: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
     )
+}
+
+/** Media3 Compose 1.7.0 的 PlayerSurface 仅提供视频表面；字幕由独立 View 消费。 */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun SubtitleLayer(player: Player, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val subtitleView = remember(context, player) {
+        SubtitleView(context).apply {
+            setUserDefaultStyle()
+            setUserDefaultTextSize()
+        }
+    }
+    DisposableEffect(player, subtitleView) {
+        subtitleView.setCues(player.currentCues.cues)
+        val listener = object : Player.Listener {
+            override fun onCues(cueGroup: CueGroup) { subtitleView.setCues(cueGroup.cues) }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            subtitleView.setCues(emptyList())
+        }
+    }
+    key(subtitleView) {
+        AndroidView(factory = { subtitleView }, modifier = modifier)
+    }
 }

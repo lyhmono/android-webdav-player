@@ -42,9 +42,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -53,9 +50,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.example.webdavplayer.domain.model.AuthType
-import com.example.webdavplayer.domain.model.ServerConfig
 import com.example.webdavplayer.ui.theme.Spacing
-import java.util.UUID
 
 private fun AuthType.label(): String = when (this) {
     AuthType.NONE -> "无"
@@ -75,28 +70,18 @@ fun ServerConfigScreen(
     val savedId by viewModel.savedServerId.collectAsStateWithLifecycle()
     val lastError by viewModel.lastError.collectAsStateWithLifecycle()
 
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var authType by remember { mutableStateOf(AuthType.BASIC) }
-    var trustSelf by remember { mutableStateOf(false) }
-    var path by remember { mutableStateOf("") }
+    val draft by viewModel.draft.collectAsStateWithLifecycle()
+    val name = draft?.name.orEmpty()
+    val url = draft?.baseUrl.orEmpty()
+    val username = draft?.username.orEmpty()
+    val password = draft?.encryptedPassword.orEmpty()
+    val authType = draft?.authType ?: AuthType.BASIC
+    val trustSelf = draft?.trustSelfSigned ?: false
+    val path = draft?.path.orEmpty()
+    val canEdit = draft != null && !connecting
 
-    // 编辑模式：加载已有配置填充表单
-    LaunchedEffect(serverId) {
-        if (serverId != null) {
-            viewModel.loadServerForEdit(serverId)?.let { config ->
-                name = config.name
-                url = config.baseUrl
-                username = config.username
-                password = config.encryptedPassword
-                authType = config.authType
-                trustSelf = config.trustSelfSigned
-                path = config.path
-            }
-        }
-    }
+    // Draft and password stay only in the navigation ViewModel's memory across rotation.
+    LaunchedEffect(serverId) { viewModel.loadDraft(serverId) }
 
     LaunchedEffect(savedId) {
         if (savedId != null) {
@@ -109,17 +94,11 @@ fun ServerConfigScreen(
         }
     }
 
-    fun buildConfig(): ServerConfig = ServerConfig(
-        id = serverId ?: UUID.randomUUID().toString(),
-        name = name.ifBlank { url },
-        baseUrl = url,
-        path = path,
-        username = username,
-        encryptedPassword = password,
-        authType = authType,
-        trustSelfSigned = trustSelf,
-        createdAt = System.currentTimeMillis(),
-    )
+    fun submit() {
+        val config = draft
+        if (config == null) viewModel.loadDraft(serverId)
+        else viewModel.attemptConnect(config.copy(name = config.name.ifBlank { config.baseUrl }))
+    }
 
     Scaffold(
         topBar = {
@@ -143,33 +122,38 @@ fun ServerConfigScreen(
         ) {
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = { value -> viewModel.updateDraft { it.copy(name = value) } },
+                enabled = canEdit,
                 label = { Text("名称（如：我的 NAS）") },
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = url,
-                onValueChange = { url = it },
+                onValueChange = { value -> viewModel.updateDraft { it.copy(baseUrl = value) } },
+                enabled = canEdit,
                 label = { Text("服务器地址") },
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(autoCorrect = false),
             )
             OutlinedTextField(
                 value = path,
-                onValueChange = { path = it },
+                onValueChange = { value -> viewModel.updateDraft { it.copy(path = value) } },
+                enabled = canEdit,
                 label = { Text("WebDAV 路径（可选，如 /dav 或 /remote.php/dav/files/用户名）") },
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(autoCorrect = false),
             )
             OutlinedTextField(
                 value = username,
-                onValueChange = { username = it },
+                onValueChange = { value -> viewModel.updateDraft { it.copy(username = value) } },
+                enabled = canEdit,
                 label = { Text("用户名") },
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = password,
-                onValueChange = { password = it },
+                onValueChange = { value -> viewModel.updateDraft { it.copy(encryptedPassword = value) } },
+                enabled = canEdit,
                 label = { Text("密码") },
                 modifier = Modifier.fillMaxWidth(),
                 visualTransformation = PasswordVisualTransformation(),
@@ -183,7 +167,8 @@ fun ServerConfigScreen(
                 AuthType.values().forEach { type ->
                     FilterChip(
                         selected = authType == type,
-                        onClick = { authType = type },
+                        onClick = { viewModel.updateDraft { it.copy(authType = type) } },
+                        enabled = canEdit,
                         label = { Text(type.label()) },
                     )
                 }
@@ -195,7 +180,9 @@ fun ServerConfigScreen(
             ) {
                 Text("信任自签名证书")
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    Switch(checked = trustSelf, onCheckedChange = { trustSelf = it })
+                    Switch(checked = trustSelf, enabled = canEdit, onCheckedChange = { value ->
+                        viewModel.updateDraft { it.copy(trustSelfSigned = value) }
+                    })
                 }
             }
 
@@ -224,8 +211,8 @@ fun ServerConfigScreen(
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(
-                            onClick = { viewModel.attemptConnect(buildConfig()) },
-                            enabled = !connecting && url.isNotBlank(),
+                            onClick = { submit() },
+                            enabled = !connecting && (draft == null || url.isNotBlank()),
                         ) { Text("重试") }
                         IconButton(onClick = { viewModel.consumeError() }) {
                             Icon(Icons.Default.Close, "关闭错误提示", Modifier.size(18.dp))
@@ -235,11 +222,11 @@ fun ServerConfigScreen(
             }
 
             Button(
-                onClick = { viewModel.attemptConnect(buildConfig()) },
-                enabled = !connecting && url.isNotBlank(),
+                onClick = { submit() },
+                enabled = !connecting && (draft == null || url.isNotBlank()),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (connecting) "连接中…" else "连接并保存")
+                Text(if (connecting) "连接中…" else if (draft == null) "重试读取配置" else "连接并保存")
             }
         }
     }
@@ -260,7 +247,7 @@ fun ServerConfigScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { viewModel.trustAndContinue() }) {
+                TextButton(onClick = { viewModel.trustAndContinue() }, enabled = !connecting) {
                     Text("信任并继续")
                 }
             },

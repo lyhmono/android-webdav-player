@@ -6,87 +6,80 @@ import com.example.webdavplayer.domain.player.PlaylistController
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * 播放列表导航控制实现（§4.2 / §6 T08）。
- * 持有播放列表快照与当前索引，按 [PlayMode] 计算上/下一首。
- */
+/** Playback identity survives removal until next/previous actually select another item. */
 @Singleton
 class PlaylistControllerImpl @Inject constructor() : PlaylistController {
-
-    @Volatile
     private var items: List<PlaylistItem> = emptyList()
-    @Volatile
-    private var currentIndex = -1
-    @Volatile
-    private var mode: PlayMode = PlayMode.SEQUENTIAL
+    private var selected: PlaylistItem? = null
+    // When selected is absent, this is the insertion gap before its surviving successor.
+    private var successorIndex = 0
+    private var mode = PlayMode.SEQUENTIAL
 
+    @Synchronized
     override fun sync(items: List<PlaylistItem>) {
-        val oldIndex = currentIndex
-        val currentId = this.items.getOrNull(oldIndex)?.id
-        this.items = items
-        currentIndex = when {
-            currentId != null -> {
-                val idx = items.indexOfFirst { it.id == currentId }
-                if (idx >= 0) {
-                    idx
-                } else {
-                    // 当前项已被删除：兜底到原槽位（被删项之后的项会前移补齐该槽位），
-                    // 使控制器仍指向一个有效项而不至于失步为 -1（§一致性）。
-                    fallbackIndex(oldIndex, items)
-                }
+        val current = selected
+        val oldIndex = this.items.indexOfFirst { it.id == current?.id }
+        val newIndex = items.indexOfFirst { it.id == current?.id }
+        if (current != null && newIndex < 0) {
+            val oldSuccessors = this.items.drop(if (oldIndex >= 0) oldIndex + 1 else successorIndex)
+            val successor = oldSuccessors.firstNotNullOfOrNull { old ->
+                items.indexOfFirst { it.id == old.id }.takeIf { it >= 0 }
             }
-            else -> -1
+            successorIndex = successor ?: (if (oldIndex >= 0) oldIndex else successorIndex).coerceIn(0, items.size)
+        } else if (newIndex >= 0) {
+            selected = items[newIndex]
+            successorIndex = newIndex + 1
+        }
+        this.items = items.toList()
+        if (items.isEmpty()) {
+            selected = null
+            successorIndex = 0
         }
     }
 
-    /** 当前项被删除时的兜底索引：保持原槽位；列表为空返回 -1。 */
-    private fun fallbackIndex(oldIndex: Int, items: List<PlaylistItem>): Int =
-        if (items.isEmpty()) -1 else oldIndex.coerceIn(0, items.lastIndex)
+    @Synchronized
+    override fun setMode(mode: PlayMode) { this.mode = mode }
 
-    override fun setMode(mode: PlayMode) {
-        this.mode = mode
-    }
-
+    @Synchronized
     override fun getMode(): PlayMode = mode
 
-    override fun current(): PlaylistItem? = items.getOrNull(currentIndex)
+    @Synchronized
+    override fun current(): PlaylistItem? = selected
 
+    @Synchronized
     override fun setCurrent(item: PlaylistItem) {
-        currentIndex = items.indexOfFirst { it.id == item.id }
+        selected = item
+        val index = items.indexOfFirst { it.id == item.id }
+        if (index >= 0) successorIndex = index + 1
     }
 
+    @Synchronized
     override fun snapshot(): List<PlaylistItem> = items
 
-    override fun next(): PlaylistItem? {
+    @Synchronized
+    override fun next(): PlaylistItem? = select(forward = true)
+
+    @Synchronized
+    override fun previous(): PlaylistItem? = select(forward = false)
+
+    @Synchronized
+    override fun onItemEnded(): PlaylistItem? = select(forward = true)
+
+    private fun select(forward: Boolean): PlaylistItem? {
         if (items.isEmpty()) return null
-        currentIndex = computeNext()
-        return items.getOrNull(currentIndex)
-    }
-
-    override fun previous(): PlaylistItem? {
-        if (items.isEmpty()) return null
-        currentIndex = computePrev()
-        return items.getOrNull(currentIndex)
-    }
-
-    override fun onItemEnded(): PlaylistItem? = next()
-
-    private fun computeNext(): Int = when (mode) {
-        PlayMode.SEQUENTIAL -> if (currentIndex + 1 < items.size) currentIndex + 1 else -1
-        PlayMode.LOOP -> (currentIndex + 1).mod(items.size)
-        PlayMode.SHUFFLE -> randomIndexExcludingCurrent()
-    }
-
-    private fun computePrev(): Int = when (mode) {
-        PlayMode.SEQUENTIAL -> (currentIndex - 1).coerceAtLeast(0)
-        PlayMode.LOOP -> (currentIndex - 1 + items.size).mod(items.size)
-        PlayMode.SHUFFLE -> randomIndexExcludingCurrent()
-    }
-
-    /** 随机选取一个不同于当前索引的位置（列表 > 1 时保证不重复）。 */
-    private fun randomIndexExcludingCurrent(): Int {
-        if (items.size <= 1) return currentIndex.coerceAtLeast(0)
-        val candidates = items.indices.toMutableList().apply { remove(currentIndex) }
-        return candidates.random()
+        val index = items.indexOfFirst { it.id == selected?.id }
+        val candidate = if (forward) {
+            if (index >= 0) index + 1 else if (selected == null) 0 else successorIndex
+        } else {
+            if (index >= 0) index - 1 else if (selected == null) 0 else successorIndex - 1
+        }
+        val target = when (mode) {
+            PlayMode.SEQUENTIAL -> if (forward) candidate.takeIf { it in items.indices } else candidate.coerceIn(0, items.lastIndex)
+            PlayMode.LOOP -> candidate.mod(items.size)
+            PlayMode.SHUFFLE -> items.indices.filter { it != index }.ifEmpty { listOf(0) }.random()
+        }
+        selected = target?.let { items[it] }
+        successorIndex = if (target != null) target + 1 else items.size
+        return selected
     }
 }

@@ -1,7 +1,6 @@
 package com.example.webdavplayer.data.repository
 
 import com.example.webdavplayer.data.log.AppLogger
-import com.example.webdavplayer.data.remote.WebDavClient
 import com.example.webdavplayer.data.remote.WebDavPath
 import com.example.webdavplayer.domain.model.AuthType
 import com.example.webdavplayer.domain.model.PlayableMedia
@@ -26,7 +25,6 @@ import javax.inject.Singleton
 class MediaResolverImpl @Inject constructor(
     private val serverRepository: ServerRepository,
     private val cacheRepository: CacheRepository,
-    private val webDavClient: WebDavClient,
 ) : MediaResolver {
 
     override suspend fun resolve(item: PlaylistItem): PlayableMedia {
@@ -34,7 +32,7 @@ class MediaResolverImpl @Inject constructor(
         val cached = cacheRepository.getLocalFilePath(item.serverId, item.path)
         if (cached != null && File(cached).exists()) {
             return PlayableMedia(
-                uri = "file://$cached",
+                uri = File(cached).toURI().toASCIIString(),
                 headers = emptyMap(),
                 name = item.name,
                 mediaType = item.mediaType,
@@ -66,6 +64,7 @@ class MediaResolverImpl @Inject constructor(
                 mediaType = item.mediaType,
                 serverId = item.serverId,
                 trustSelfSigned = cfg.trustSelfSigned,
+                serverConfig = cfg,
             )
         } catch (e: Exception) {
             AppLogger.logException("MediaResolver", e)

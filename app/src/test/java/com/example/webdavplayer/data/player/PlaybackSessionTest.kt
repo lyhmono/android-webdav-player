@@ -149,6 +149,25 @@ class PlaybackSessionTest {
         assertEquals(1, engine.releases)
     }
 
+    @Test fun pausedSeekPublishesActualPositionWithoutPlaybackTick() {
+        val engine = FakeEngine()
+        val session = PlaybackSession({ engine })
+        var position = -1L
+        session.setListener(object : EngineListener {
+            override fun onStateChange(state: PlaybackState) = Unit
+            override fun onProgress(positionMs: Long, durationMs: Long) { position = positionMs }
+            override fun onEnded() = Unit
+            override fun onError(throwable: Throwable) = Unit
+        })
+        session.prepare(media, PlaybackPreferences())
+        session.pause()
+        session.seekTo(35_000)
+        assertEquals(35_000L, position)
+        assertFalse(engine.playing)
+        session.seekTo(0)
+        assertEquals(0L, position)
+    }
+
     private class FakeEngine : PlayerEngine {
         var position = 0L
         var recordedSpeed = 1f

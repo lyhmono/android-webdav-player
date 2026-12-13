@@ -1,42 +1,28 @@
 package com.example.webdavplayer.domain.repository
 
 import com.example.webdavplayer.domain.model.PlaybackProgress
+import com.example.webdavplayer.data.local.dao.PlaybackProgressDao
+import com.example.webdavplayer.data.local.entity.PlaybackProgressEntity
+import com.example.webdavplayer.data.repository.PlaybackProgressRepositoryImpl
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/**
- * [PlaybackProgressRepository] 复合主键契约测试（C3 / §5.1）。
- *
- * 模拟 Room `@Entity(primaryKeys = ["serverId", "path"])` + `@Upsert` 的语义：
- * 以 (serverId, path) 唯一标识一条断点；覆盖 save/query/clear/clearAll 与
- * 按 serverId / path 维度区分。真实 [com.example.webdavplayer.data.repository.PlaybackProgressRepositoryImpl]
- * 经 Room DAO 实现相同契约，此处验证契约本身（避免 Room 依赖）。
- */
+/** Real repository contract tests with an in-memory DAO boundary; not a Room SQL test. */
 class PlaybackProgressRepositoryContractTest {
-
-    /** 模拟复合主键语义的假仓库。 */
-    private class FakeRepo : PlaybackProgressRepository {
-        private val store = mutableMapOf<Pair<String, String>, PlaybackProgress>()
-        override suspend fun save(p: PlaybackProgress) {
-            store[Pair(p.serverId, p.path)] = p
-        }
-        override suspend fun get(s: String, p: String): PlaybackProgress? = store[Pair(s, p)]
-        override suspend fun clear(s: String, p: String) {
-            store.remove(Pair(s, p))
-        }
-        override suspend fun clearServer(serverId: String) {
-            store.keys.removeAll { it.first == serverId }
-        }
-        override suspend fun clearAll() {
-            store.clear()
-        }
+    private class FakeDao : PlaybackProgressDao {
+        private val store = mutableMapOf<Pair<String, String>, PlaybackProgressEntity>()
+        override suspend fun upsert(e: PlaybackProgressEntity) { store[e.serverId to e.path] = e }
+        override suspend fun get(s: String, p: String) = store[s to p]
+        override suspend fun delete(s: String, p: String) { store.remove(s to p) }
+        override suspend fun deleteByServerId(serverId: String) { store.keys.removeAll { it.first == serverId } }
+        override suspend fun clearAll() { store.clear() }
     }
 
     @Test
     fun compositeKey_upsertOverwritesSameServerPath() = runBlocking {
-        val repo = FakeRepo()
+        val repo = PlaybackProgressRepositoryImpl(FakeDao())
         repo.save(PlaybackProgress("s1", "/a.mp4", 100L))
         repo.save(PlaybackProgress("s1", "/a.mp4", 200L)) // 同键 → 覆盖
         assertEquals(200L, repo.get("s1", "/a.mp4")?.positionMs)
@@ -44,7 +30,7 @@ class PlaybackProgressRepositoryContractTest {
 
     @Test
     fun compositeKey_distinguishesByServerId() = runBlocking {
-        val repo = FakeRepo()
+        val repo = PlaybackProgressRepositoryImpl(FakeDao())
         repo.save(PlaybackProgress("s1", "/a.mp4", 100L))
         repo.save(PlaybackProgress("s2", "/a.mp4", 300L)) // 不同 server → 不同键
         assertEquals(100L, repo.get("s1", "/a.mp4")?.positionMs)
@@ -53,7 +39,7 @@ class PlaybackProgressRepositoryContractTest {
 
     @Test
     fun compositeKey_distinguishesByPath() = runBlocking {
-        val repo = FakeRepo()
+        val repo = PlaybackProgressRepositoryImpl(FakeDao())
         repo.save(PlaybackProgress("s1", "/a.mp4", 100L))
         repo.save(PlaybackProgress("s1", "/b.mp4", 400L))
         assertEquals(100L, repo.get("s1", "/a.mp4")?.positionMs)
@@ -62,7 +48,7 @@ class PlaybackProgressRepositoryContractTest {
 
     @Test
     fun clear_removesOnlyMatchingKey() = runBlocking {
-        val repo = FakeRepo()
+        val repo = PlaybackProgressRepositoryImpl(FakeDao())
         repo.save(PlaybackProgress("s1", "/a.mp4", 100L))
         repo.save(PlaybackProgress("s2", "/a.mp4", 300L))
         repo.clear("s1", "/a.mp4")
@@ -72,7 +58,7 @@ class PlaybackProgressRepositoryContractTest {
 
     @Test
     fun clearAll_removesEverything() = runBlocking {
-        val repo = FakeRepo()
+        val repo = PlaybackProgressRepositoryImpl(FakeDao())
         repo.save(PlaybackProgress("s1", "/a.mp4", 100L))
         repo.save(PlaybackProgress("s2", "/b.mp4", 200L))
         repo.clearAll()
@@ -82,7 +68,7 @@ class PlaybackProgressRepositoryContractTest {
 
     @Test
     fun clearServer_removesOnlyThatServer() = runBlocking {
-        val repo = FakeRepo()
+        val repo = PlaybackProgressRepositoryImpl(FakeDao())
         repo.save(PlaybackProgress("s1", "/a.mp4", 100L))
         repo.save(PlaybackProgress("s1", "/b.mp4", 150L))
         repo.save(PlaybackProgress("s2", "/a.mp4", 300L)) // 不同服务器，应保留

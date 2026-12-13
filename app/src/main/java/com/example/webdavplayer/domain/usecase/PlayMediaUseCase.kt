@@ -27,7 +27,10 @@ class PlayMediaUseCase @Inject constructor(
     /**
      * @return [Result] 包含可播放媒体。
      */
-    suspend operator fun invoke(item: PlaylistItem): Result<PlayableMedia> {
+    suspend operator fun invoke(
+        item: PlaylistItem,
+        shouldPlay: () -> Boolean = { true },
+    ): Result<PlayableMedia> {
         return try {
             currentCoroutineContext().ensureActive()
             val media = mediaResolver.resolve(item)
@@ -36,7 +39,7 @@ class PlayMediaUseCase @Inject constructor(
             currentCoroutineContext().ensureActive()
             playerRepository.prepare(media)
             currentCoroutineContext().ensureActive()
-            playerRepository.play()
+            if (shouldPlay()) playerRepository.play() else playerRepository.pause()
             Result.Success(media)
         } catch (cancelled: CancellationException) {
             throw cancelled

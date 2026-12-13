@@ -60,4 +60,10 @@ interface PlayerRepository {
     fun getPlayer(): androidx.media3.common.Player?
 
     fun release()
+
+    /** Activity ViewModel 结束时，仅当前监听所有者可以结束会话。 */
+    fun releaseIfOwned(listener: EngineListener) {
+        clearListener(listener)
+        release()
+    }
 }

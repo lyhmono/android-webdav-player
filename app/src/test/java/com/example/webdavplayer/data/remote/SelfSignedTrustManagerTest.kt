@@ -135,6 +135,41 @@ class SelfSignedTrustManagerTest {
         }
     }
 
+    @Test
+    fun hostnameMismatchRequiresExpectedHostAndConfirmedSessionLeaf() {
+        val pinned = TestCertificate("pinned")
+        val manager = manager(setOf(fingerprint(pinned)))
+        val standard = javax.net.ssl.HostnameVerifier { _, _ -> false }
+        val verifier = ServerHostnameVerifier("dav.example", manager, standard)
+        assertTrue(verifier.verify("dav.example", session(pinned)))
+        org.junit.Assert.assertFalse(verifier.verify("elsewhere.example", session(pinned)))
+        org.junit.Assert.assertFalse(verifier.verify("dav.example", session(TestCertificate("other"))))
+        org.junit.Assert.assertFalse(verifier.verify("dav.example", session(TestCertificate("pinned", expired = true))))
+    }
+
+    @Test
+    fun systemAcceptedWrongHostStillNeedsAConfirmedFingerprint() {
+        val leaf = TestCertificate("system-trusted-wrong-host")
+        val manager = SelfSignedTrustManager(delegate { }, emptySet(), true)
+        manager.checkServerTrusted(arrayOf(leaf), "RSA")
+        val verifier = ServerHostnameVerifier("dav.example", manager, javax.net.ssl.HostnameVerifier { _, _ -> false })
+        org.junit.Assert.assertFalse(verifier.verify("dav.example", session(leaf)))
+    }
+
+    @Test
+    fun successfulStandardHostnameCheckStillWorksWithoutPin() {
+        val manager = SelfSignedTrustManager(delegate { }, emptySet(), true)
+        val verifier = ServerHostnameVerifier("dav.example", manager, javax.net.ssl.HostnameVerifier { _, _ -> true })
+        assertTrue(verifier.verify("dav.example", session(TestCertificate("valid-host"))))
+    }
+
+    private fun session(leaf: X509Certificate): javax.net.ssl.SSLSession = java.lang.reflect.Proxy.newProxyInstance(
+        javaClass.classLoader, arrayOf(javax.net.ssl.SSLSession::class.java),
+    ) { _, method, _ ->
+        if (method.name == "getPeerCertificates") arrayOf<java.security.cert.Certificate>(leaf)
+        else throw UnsupportedOperationException(method.name)
+    } as javax.net.ssl.SSLSession
+
     private fun manager(trusted: Set<String>): SelfSignedTrustManager = SelfSignedTrustManager(
         delegate = delegate { throw CertificateException("system rejection") },
         trustedFingerprints = trusted,

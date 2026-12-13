@@ -149,22 +149,51 @@ class PlaylistControllerImplTest {
         assertNull(controller.current())
     }
 
-    // ===== 删除当前项时索引兜底（§一致性） =====
+    // ===== 删除当前项时保留播放身份和继任位置 =====
     @Test
-    fun sync_afterDeletingCurrentItem_keepsAliveItemAtSameSlot() {
+    fun sync_afterDeletingCurrentItem_keepsIdentityUntilEnded() {
         controller.sync(items("A", "B", "C"))
-        controller.setCurrent(item("B")) // currentIndex = 1
-        // 删除当前项 B → [A, C]，应保留同槽位存活项 C（而非失步为 -1）
-        controller.sync(items("A", "C"))
-        assertEquals("C", controller.current()?.id)
+        controller.setCurrent(item("A"))
+        controller.sync(items("B", "C"))
+        assertEquals("A", controller.current()?.id)
+        assertEquals("B", controller.onItemEnded()?.id)
+        assertEquals("C", controller.onItemEnded()?.id)
     }
 
     @Test
-    fun sync_afterDeletingLastItem_keepsLastAvailable() {
+    fun sync_afterDeletingLastItem_sequentialStopsAtEnd() {
         controller.sync(items("A", "B", "C"))
-        controller.setCurrent(item("C")) // 末项 currentIndex = 2
+        controller.setCurrent(item("C"))
         controller.sync(items("A", "B"))
-        assertEquals("B", controller.current()?.id) // 兜底到末项
+        assertEquals("C", controller.current()?.id)
+        assertNull(controller.onItemEnded())
+    }
+
+    @Test
+    fun sync_afterDeletingCurrentAndSuccessor_usesNextSurvivor() {
+        controller.sync(items("A", "B", "C", "D"))
+        controller.setCurrent(item("B"))
+        controller.sync(items("A", "C", "D"))
+        controller.sync(items("A", "D"))
+        assertEquals("B", controller.current()?.id)
+        assertEquals("D", controller.onItemEnded()?.id)
+    }
+
+    @Test
+    fun loop_afterDeletingLastItem_wrapsToFirst() {
+        controller.setMode(PlayMode.LOOP)
+        controller.sync(items("A", "B", "C"))
+        controller.setCurrent(item("C"))
+        controller.sync(items("A", "B"))
+        assertEquals("A", controller.onItemEnded()?.id)
+    }
+
+    @Test
+    fun previous_afterDeletingMiddleItem_returnsPredecessor() {
+        controller.sync(items("A", "B", "C"))
+        controller.setCurrent(item("B"))
+        controller.sync(items("A", "C"))
+        assertEquals("A", controller.previous()?.id)
     }
 
     @Test

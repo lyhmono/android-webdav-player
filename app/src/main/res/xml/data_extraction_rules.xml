@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="webdav_servers.xml" />
+        <exclude domain="sharedpref" path="webdav_servers_secure_v2.xml" />
+        <exclude domain="sharedpref" path="webdav_servers.xml.bak" />
+        <exclude domain="sharedpref" path="webdav_servers_secure_v2.xml.bak" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="webdav_servers.xml" />
+        <exclude domain="sharedpref" path="webdav_servers_secure_v2.xml" />
+        <exclude domain="sharedpref" path="webdav_servers.xml.bak" />
+        <exclude domain="sharedpref" path="webdav_servers_secure_v2.xml.bak" />
+    </device-transfer>
+</data-extraction-rules>

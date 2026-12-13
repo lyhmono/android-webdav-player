@@ -14,7 +14,6 @@ import com.example.webdavplayer.domain.model.PlayableMedia
 import com.example.webdavplayer.domain.model.PlaybackPreferences
 import com.example.webdavplayer.domain.model.PlaybackState
 import com.example.webdavplayer.domain.repository.PlayerRepository
-import com.example.webdavplayer.domain.repository.ServerRepository
 import com.example.webdavplayer.domain.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -40,7 +39,6 @@ import javax.inject.Singleton
 @Singleton
 class PlayerRepositoryImpl @Inject constructor(
     private val webDavClient: WebDavClient,
-    private val serverRepository: ServerRepository,
     private val settingsRepository: SettingsRepository,
     private val playerEngineFactory: PlayerEngineFactory,
     @ApplicationContext private val context: Context,
@@ -113,8 +111,9 @@ class PlayerRepositoryImpl @Inject constructor(
                     val preferences = settingsRepository.getPlaybackPreferences()
                     currentCoroutineContext().ensureActive()
                     val httpClient = if (isRemote(media)) {
-                        val config = serverRepository.getById(media.serverId)
-                            ?: throw IllegalStateException("找不到服务器配置：${media.serverId}")
+                        val config = media.serverConfig
+                            ?: throw IllegalStateException("远端媒体缺少解析配置快照")
+                        require(config.id == media.serverId) { "媒体与配置归属不一致" }
                         // 取该服务器会话的「流式」客户端：读超时更宽松，大文件 seek 不会被
                         // 误判超时中断；且会话绑定 serverId，不会借用其它服务器的凭据。
                         webDavClient.connect(config).streamingHttpClient()
@@ -158,6 +157,12 @@ class PlayerRepositoryImpl @Inject constructor(
     override fun clearListener(listener: EngineListener) {
         if (this.listener === listener) this.listener = null
         session.clearListener(listener)
+    }
+
+    override fun releaseIfOwned(listener: EngineListener) {
+        if (this.listener !== listener) return
+        clearListener(listener)
+        release()
     }
 
     override fun getState(): PlaybackState = session.getState()

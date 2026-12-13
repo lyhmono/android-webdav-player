@@ -50,12 +50,49 @@ object WebDavPath {
         return if (dedup.isEmpty()) "$b/" else (listOf(b) + dedup).joinToString("/")
     }
 
+    /** MOVE destination: [toDirectory] is a directory, never a replacement filename. */
+    fun moveDestination(from: String, toDirectory: String): String {
+        val name = nameOf(from)
+        val directory = normalize(toDirectory)
+        return if (directory == "/" || directory.isEmpty()) "/$name" else "$directory/$name"
+    }
+
     /** 取父目录（规范化的路径）。 */
     fun parentOf(path: String): String {
         val p = normalize(path)
         if (p == "/") return "/"
         val idx = p.lastIndexOf('/')
         return if (idx <= 0) "/" else p.substring(0, idx)
+    }
+
+    /** Decode the last URI segment only. Our path model cannot represent decoded separators safely. */
+    fun nameFromHref(href: String): String {
+        val rawPath = java.net.URI(href).rawPath ?: error("DAV href 缺少路径")
+        val segment = rawPath.trimEnd('/').substringAfterLast('/')
+        require(segment.isNotEmpty()) { "DAV href 缺少资源名称" }
+        val name = buildString {
+            var index = 0
+            while (index < segment.length) {
+                if (segment[index] != '%') {
+                    append(segment[index++])
+                } else {
+                    val bytes = java.io.ByteArrayOutputStream()
+                    while (index < segment.length && segment[index] == '%') {
+                        require(index + 2 < segment.length) { "DAV href 包含截断转义" }
+                        bytes.write(segment.substring(index + 1, index + 3).toInt(16))
+                        index += 3
+                    }
+                    append(Charsets.UTF_8.newDecoder()
+                        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                        .decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())))
+                }
+            }
+        }
+        require(name != "." && name != ".." && name == name.trim() && name.none { it == '/' || it == '\\' || it < ' ' || it == '\u007f' }) {
+            "DAV href 包含无法安全表示的路径分隔符或名称"
+        }
+        return name
     }
 
     /** 取末段名称。 */

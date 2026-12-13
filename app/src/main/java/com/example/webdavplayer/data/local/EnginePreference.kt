@@ -8,11 +8,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.floatPreferencesKey
-import androidx.datastore.preferences.core.emptyPreferences
 import com.example.webdavplayer.domain.model.PlaybackPreferences
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
-import java.io.IOException
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.example.webdavplayer.domain.model.EngineType
@@ -27,23 +24,56 @@ import javax.inject.Singleton
  * 用 DataStore 持久化当前内核类型与“当前服务器 id”，复用同一 `settings` DataStore 文件。
  */
 @Singleton
-class EnginePreference @Inject constructor(
-    @ApplicationContext context: Context,
+class EnginePreference internal constructor(
+    private val dataStore: DataStore<Preferences>,
 ) {
-    private val dataStore: DataStore<Preferences> = PreferenceDataStoreFactory.create(
-        migrations = listOf(object : androidx.datastore.core.DataMigration<Preferences> {
-            override suspend fun shouldMigrate(currentData: Preferences): Boolean =
-                currentData[stringPreferencesKey("engine_type")]?.let { it != EngineType.MEDIA3.name } == true
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(createSettingsDataStore(context))
 
-            override suspend fun migrate(currentData: Preferences): Preferences =
-                currentData.toMutablePreferences().apply {
-                    this[stringPreferencesKey("engine_type")] = EngineType.MEDIA3.name
-                }
+    companion object {
+        private fun createSettingsDataStore(context: Context): DataStore<Preferences> = PreferenceDataStoreFactory.create(
+            migrations = listOf(object : androidx.datastore.core.DataMigration<Preferences> {
+                override suspend fun shouldMigrate(currentData: Preferences): Boolean =
+                    currentData[stringPreferencesKey("engine_type")]?.let { it != EngineType.MEDIA3.name } == true
 
-            override suspend fun cleanUp() = Unit
-        }),
-        produceFile = { context.preferencesDataStoreFile("settings") },
-    )
+                override suspend fun migrate(currentData: Preferences): Preferences =
+                    currentData.toMutablePreferences().apply {
+                        this[stringPreferencesKey("engine_type")] = EngineType.MEDIA3.name
+                    }
+
+                override suspend fun cleanUp() = Unit
+            }),
+            produceFile = { context.preferencesDataStoreFile("settings") },
+        )
+    }
+
+    private val themeModeKey = stringPreferencesKey("appearance_theme_mode")
+    private val colorPaletteKey = stringPreferencesKey("appearance_color_palette")
+
+    private fun readAppearance(prefs: Preferences): com.example.webdavplayer.domain.model.AppearancePreferences =
+        com.example.webdavplayer.domain.model.AppearancePreferences.fromStored(prefs[themeModeKey], prefs[colorPaletteKey])
+
+    val appearancePreferencesFlow: Flow<com.example.webdavplayer.domain.model.AppearancePreferences> =
+        dataStore.data.map(::readAppearance).distinctUntilChanged()
+
+    suspend fun getAppearancePreferences() = appearancePreferencesFlow.first()
+
+    suspend fun setThemeMode(value: com.example.webdavplayer.domain.model.ThemeMode): com.example.webdavplayer.domain.model.AppearancePreferences {
+        // Validate the complete current appearance before writing, even for a different field.
+        val persisted = dataStore.edit { prefs ->
+            readAppearance(prefs)
+            prefs[themeModeKey] = value.storageKey
+        }
+        return readAppearance(persisted)
+    }
+
+    suspend fun setColorPalette(value: com.example.webdavplayer.domain.model.ColorPalette): com.example.webdavplayer.domain.model.AppearancePreferences {
+        val persisted = dataStore.edit { prefs ->
+            readAppearance(prefs)
+            prefs[colorPaletteKey] = value.storageKey
+        }
+        return readAppearance(persisted)
+    }
 
     private val key = stringPreferencesKey("engine_type")
     private val currentServerKey = stringPreferencesKey("current_server_id")

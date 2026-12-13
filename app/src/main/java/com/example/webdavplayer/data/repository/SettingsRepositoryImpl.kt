@@ -14,6 +14,16 @@ class SettingsRepositoryImpl @Inject constructor(
     private val enginePreference: EnginePreference,
 ) : SettingsRepository {
 
+    override fun observeAppearancePreferences() = enginePreference.appearancePreferencesFlow
+
+    override suspend fun getAppearancePreferences() = enginePreference.getAppearancePreferences()
+
+    override suspend fun setThemeMode(value: com.example.webdavplayer.domain.model.ThemeMode) =
+        enginePreference.setThemeMode(value)
+
+    override suspend fun setColorPalette(value: com.example.webdavplayer.domain.model.ColorPalette) =
+        enginePreference.setColorPalette(value)
+
     override suspend fun getPlaybackPreferences() = enginePreference.getPlaybackPreferences()
 
     override fun observePlaybackPreferences() = enginePreference.playbackPreferencesFlow

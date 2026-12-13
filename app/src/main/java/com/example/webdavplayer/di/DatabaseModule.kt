@@ -30,7 +30,7 @@ object DatabaseModule {
      * v2 在 v1 基础上增加了 PlaybackProgressEntity（播放断点），
      * 原有表结构不变，只需 CREATE TABLE。
      */
-    private val MIGRATION_1_2 = object : Migration(1, 2) {
+    internal val MIGRATION_1_2 = object : Migration(1, 2) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL(
                 """
@@ -46,16 +46,57 @@ object DatabaseModule {
         }
     }
 
+    /**
+     * v2 is recorded in 1e32e5e; v4 in 3c45608 adds these two entities.
+     * There is no independent frozen v3 schema. Add only missing, evidenced v4 tables;
+     * never infer/rebuild existing tables. Room validates the complete v5 schema in the
+     * upgrade transaction. Any incompatible historical layout fails and keeps the old DB.
+     */
+    private fun addV4Tables(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS directory_meta (
+                id TEXT NOT NULL PRIMARY KEY,
+                serverId TEXT NOT NULL,
+                parentPath TEXT NOT NULL,
+                lastRefreshedAt INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS cached_media (
+                id TEXT NOT NULL PRIMARY KEY,
+                serverId TEXT NOT NULL,
+                path TEXT NOT NULL,
+                name TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                downloadedAt INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+    }
+
+    internal val MIGRATION_2_4 = object : Migration(2, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) = addV4Tables(db)
+    }
+
+    internal val MIGRATION_3_4 = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) = addV4Tables(db)
+    }
+
+    internal val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE cached_media ADD COLUMN localPath TEXT")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideAppDatabase(@ApplicationContext context: Context): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, "webdav_player.db")
-            // 已知版本迁移走正式 Migration 路径，保留数据
-            .addMigrations(MIGRATION_1_2)
-            // 未知版本升级兜底（开发阶段新加字段忘记写 Migration 时）
-            .fallbackToDestructiveMigration()
-            // 降级时直接重建（调试回退版本场景）
-            .fallbackToDestructiveMigrationOnDowngrade()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_4, MIGRATION_3_4, MIGRATION_4_5)
+            // Missing/incompatible migrations and downgrades must fail without dropping data.
             .build()
 
     @Provides

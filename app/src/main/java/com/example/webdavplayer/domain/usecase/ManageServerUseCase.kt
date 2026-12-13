@@ -36,6 +36,12 @@ class ManageServerUseCase @Inject constructor(
     /** 保存（新建或更新）服务器配置。 */
     suspend fun saveServer(config: ServerConfig) = serverRepository.save(config)
 
+    /** A saved source becomes active only after its configuration has committed. */
+    suspend fun saveAndSelectServer(config: ServerConfig) {
+        serverRepository.save(config)
+        settingsRepository.setCurrentServerId(config.id)
+    }
+
     /** 建立连接（触发信任校验），以 [Result] 返回。 */
     suspend fun connect(config: ServerConfig): Result<Unit> = serverRepository.connect(config)
 

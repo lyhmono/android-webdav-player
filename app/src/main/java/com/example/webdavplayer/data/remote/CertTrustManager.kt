@@ -93,6 +93,12 @@ class SelfSignedTrustManager(
         }
     }
 
+    /** Hostname exceptions must check the actual session leaf, never lastSeenCert diagnostics. */
+    fun isApprovedLeaf(leaf: X509Certificate): Boolean {
+        if (!allowSelfSigned || sha256(leaf) !in trustedFingerprints) return false
+        return try { leaf.checkValidity(); true } catch (_: CertificateException) { false }
+    }
+
     private fun sha256(cert: X509Certificate): String {
         val md = MessageDigest.getInstance("SHA-256")
         return md.digest(cert.encoded).joinToString("") { "%02x".format(it) }

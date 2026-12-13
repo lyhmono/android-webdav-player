@@ -67,6 +67,7 @@ fun BrowseScreen(
     playlistVm: PlaylistViewModel,
     backStackEntry: NavBackStackEntry,
     viewModel: BrowseViewModel = hiltViewModel(),
+    onOpenTab: (String) -> Unit = { navController.navigate(it) },
 ) {
     val path by viewModel.path.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
@@ -131,16 +132,26 @@ fun BrowseScreen(
     fun openFile(file: RemoteFile) {
         if (file.isDirectory) openDirectory(viewModel.fullPath(file.name))
         else if (file.mediaType != MediaType.OTHER) {
-            viewModel.playFile(file)
-            navController.navigate("player")
+            val item = com.example.webdavplayer.domain.model.PlaylistItem(
+                id = "${file.serverId}:${viewModel.fullPath(file.name)}",
+                serverId = file.serverId,
+                path = viewModel.fullPath(file.name),
+                name = file.name,
+                mediaType = file.mediaType,
+                durationMs = 0L,
+                addedAt = System.currentTimeMillis(),
+            )
+            playerVm.playFromDownloads(item) { navController.navigate("player") }
         } else fileAction = file
     }
 
     // Read the loaded snapshot without touching every Paging index, which would eagerly
     // trigger every append. Search/sort explicitly operate on loaded items only.
     val loadedFiles = lazyItems.itemSnapshotList.items
-    val files = loadedFiles.filter { it.name.contains(searchQuery, ignoreCase = true) }
-        .sortedBy(sortMode, sortAscending)
+    val files = remember(loadedFiles, searchQuery, sortMode, sortAscending) {
+        loadedFiles.filter { it.name.contains(searchQuery, ignoreCase = true) }
+            .sortedBy(sortMode, sortAscending)
+    }
     val canLoadMore = !lazyItems.loadState.append.endOfPaginationReached
     val refreshing = isLoading || lazyItems.loadState.refresh is LoadState.Loading
     val pullState = rememberPullRefreshState(refreshing, onRefresh = { viewModel.refreshCurrentDir() })
@@ -170,8 +181,8 @@ fun BrowseScreen(
                     Text(if (path == "/") "全部文件" else path, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = { viewModel.refreshCurrentDir() }, enabled = !refreshing) { Icon(Icons.Default.Refresh, "刷新目录") }
-                IconButton(onClick = { navController.navigate("playlist") }) { Icon(Icons.Default.QueueMusic, "播放列表") }
-                IconButton(onClick = { navController.navigate("settings") }) { Icon(Icons.Default.Settings, "设置") }
+                IconButton(onClick = { onOpenTab("playlist") }) { Icon(Icons.Default.QueueMusic, "播放列表") }
+                IconButton(onClick = { onOpenTab("settings") }) { Icon(Icons.Default.Settings, "设置") }
             }
         },
         floatingActionButton = {
@@ -350,7 +361,7 @@ enum class SortMode(val label: String) { NAME("名称"), SIZE("大小"), MODIFIE
 private fun List<RemoteFile>.sortedBy(mode: SortMode, ascending: Boolean): List<RemoteFile> {
     val byDirectory = compareByDescending<RemoteFile> { it.isDirectory }
     return sortedWith(when (mode) {
-        SortMode.NAME -> if (ascending) byDirectory.thenBy { it.name.lowercase() } else byDirectory.thenByDescending { it.name.lowercase() }
+        SortMode.NAME -> if (ascending) byDirectory.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name } else byDirectory.thenByDescending(String.CASE_INSENSITIVE_ORDER) { it.name }
         SortMode.SIZE -> if (ascending) byDirectory.thenBy { it.size } else byDirectory.thenByDescending { it.size }
         SortMode.MODIFIED -> if (ascending) byDirectory.thenBy { it.lastModified } else byDirectory.thenByDescending { it.lastModified }
     })

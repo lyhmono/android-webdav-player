@@ -15,6 +15,7 @@ import com.example.webdavplayer.domain.exception.WebDavProtocolException
 import com.example.webdavplayer.domain.model.ServerConfig
 import com.example.webdavplayer.domain.model.TrustedCert
 import com.example.webdavplayer.domain.usecase.ManageServerUseCase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,54 +48,93 @@ class ServerConfigViewModel @Inject constructor(
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
-    private var pendingConfig: ServerConfig? = null
+    // ViewModel memory survives Activity recreation without putting passwords into SavedState.
+    private val _draft = MutableStateFlow<ServerConfig?>(null)
+    val draft: StateFlow<ServerConfig?> = _draft.asStateFlow()
+    private var loadingDraft = false
 
-    /** 尝试连接并保存服务器。 */
-    fun attemptConnect(config: ServerConfig) {
-        _connecting.value = true
-        _lastError.value = null
+    fun loadDraft(id: String?) {
+        if (_draft.value != null || loadingDraft) return
+        loadingDraft = true
         viewModelScope.launch {
-            when (val r = manageServer.connect(config)) {
-                is Result.Success -> {
-                    manageServer.saveServer(config)
-                    _connecting.value = false
-                    _savedServerId.value = config.id
+            try {
+                _draft.value = if (id == null) {
+                    ServerConfig(
+                        id = UUID.randomUUID().toString(),
+                        name = "", baseUrl = "", username = "", encryptedPassword = "",
+                        authType = com.example.webdavplayer.domain.model.AuthType.BASIC,
+                        trustSelfSigned = false, createdAt = System.currentTimeMillis(),
+                    )
+                } else {
+                    manageServer.getServer(id) ?: error("服务器配置不存在")
                 }
-                is Result.Error -> {
-                    _connecting.value = false
-                    val t = r.throwable
-                    if (t is CertUntrustedException) {
-                        pendingConfig = config
-                        _certDialog.value = CertDialogState(
-                            fingerprint = t.sha256Fingerprint,
-                            issuer = t.issuer,
-                            pendingConfig = config,
-                        )
-                    } else {
-                        _lastError.value = friendlyError(t)
-                        AppLogger.logException("ServerConfig", t)
-                    }
-                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _lastError.value = "读取服务器配置失败，请重试。原配置保持不变。"
+            } finally {
+                loadingDraft = false
             }
         }
     }
 
-    /** 用户确认信任自签证书后，再次连接。 */
+    fun updateDraft(update: (ServerConfig) -> ServerConfig) {
+        if (!_connecting.value) _draft.value?.let { _draft.value = update(it) }
+    }
+
+    /** 测试、持久化和选择均成功后才通知页面进入媒体库。 */
+    fun attemptConnect(config: ServerConfig) = connectAndSave(config, null)
+
+    private fun connectAndSave(config: ServerConfig, trustedCert: TrustedCert?) {
+        if (_connecting.value) return
+        _connecting.value = true
+        _lastError.value = null
+        _savedServerId.value = null
+        viewModelScope.launch {
+            try {
+                if (trustedCert != null) {
+                    manageServer.trustCert(trustedCert)
+                    _certDialog.value = null
+                }
+                when (val result = manageServer.connect(config)) {
+                    is Result.Success -> {
+                        manageServer.saveAndSelectServer(config)
+                        _savedServerId.value = config.id
+                    }
+                    is Result.Error -> {
+                        val failure = result.throwable
+                        if (failure is CertUntrustedException) {
+                            _certDialog.value = CertDialogState(
+                                failure.sha256Fingerprint, failure.issuer, config,
+                            )
+                        } else {
+                            _lastError.value = friendlyError(failure)
+                            AppLogger.logException("ServerConfig", failure)
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _lastError.value = "保存服务器或证书失败，请重试。"
+            } finally {
+                _connecting.value = false
+            }
+        }
+    }
+
     fun trustAndContinue() {
         val dialog = _certDialog.value ?: return
-        viewModelScope.launch {
-            manageServer.trustCert(
-                TrustedCert(
-                    id = UUID.randomUUID().toString(),
-                    serverId = dialog.pendingConfig.id,
-                    sha256Fingerprint = dialog.fingerprint,
-                    issuer = dialog.issuer,
-                    trustedAt = System.currentTimeMillis(),
-                ),
-            )
-            _certDialog.value = null
-            attemptConnect(dialog.pendingConfig)
-        }
+        connectAndSave(
+            dialog.pendingConfig,
+            TrustedCert(
+                id = UUID.randomUUID().toString(),
+                serverId = dialog.pendingConfig.id,
+                sha256Fingerprint = dialog.fingerprint,
+                issuer = dialog.issuer,
+                trustedAt = System.currentTimeMillis(),
+            ),
+        )
     }
 
     fun dismissCertDialog() {
@@ -110,11 +150,6 @@ class ServerConfigViewModel @Inject constructor(
 
     fun consumeError() {
         _lastError.value = null
-    }
-
-    /** 编辑模式：加载已有服务器配置填充表单。 */
-    suspend fun loadServerForEdit(id: String): ServerConfig? {
-        return manageServer.getServer(id)
     }
 
     /** 按领域异常类型显示连接失败原因，避免仅靠错误消息猜测类型。 */

@@ -93,8 +93,6 @@ if ! "$cygwin" && ! "$darwin" && ! "$nonstop" ; then
     esac
 fi
 
-# Collect all arguments for the java command, stracks://the existing DEFAULT_JVM_OPTIONS and the user configured JAVA_OPTS
-# in gradle.properties of Gradle Home (not project dir).
 # For Cygwin or MSYS, switch paths to Windows format before running java
 if "$cygwin" || "$msys" ; then
     APP_HOME=$( cygpath --path --mixed "$APP_HOME" )
@@ -102,10 +100,28 @@ if "$cygwin" || "$msys" ; then
     JAVACMD=$( cygpath --unix "$JAVACMD" )
 fi
 
-# Collect all arguments for the java command:
-#   * DEFAULT_JVM_OPTS, JAVA_OPTS, and GRADLE_OPTS environment variables
-#   * extra command line arguments from the user
+# Argument handling follows the Gradle 8.7 unixStartScript template.
+# Keep user arguments in "$@"; never interpolate them into evaluated shell code.
+DEFAULT_JVM_OPTS='"-Xmx64m" "-Xms64m"'
+set -- \
+        "-Dorg.gradle.appname=$APP_BASE_NAME" \
+        -classpath "$CLASSPATH" \
+        org.gradle.wrapper.GradleWrapperMain \
+        "$@"
 
-eval set -- $DEFAULT_JVM_OPTS $JAVA_OPTS $GRADLE_OPTS "\"-Dorg.gradle.appname=$APP_BASE_NAME\"" -classpath "\"$CLASSPATH\"" org.gradle.wrapper.GradleWrapperMain "$@"
+if ! command -v xargs >/dev/null 2>&1; then
+    die "xargs is not available"
+fi
+
+# JAVA_OPTS and GRADLE_OPTS support quoted JVM options, not shell fragments.
+# Parse only these option strings and escape every shell metacharacter before
+# eval. The final literal '"$@"' preserves all original argument boundaries.
+# As in Gradle's template, option strings cannot contain newlines/unmatched quotes.
+eval "set -- $(
+        printf '%s\n' "$DEFAULT_JVM_OPTS $JAVA_OPTS $GRADLE_OPTS" |
+        xargs -n1 |
+        sed ' s~[^-[:alnum:]+,./:=@_]~\\&~g; ' |
+        tr '\n' ' '
+    )" '"$@"'
 
 exec "$JAVACMD" "$@"

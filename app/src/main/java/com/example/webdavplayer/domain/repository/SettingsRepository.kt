@@ -12,6 +12,16 @@ import kotlinx.coroutines.flow.map
  * 并在切换时驱动播放列表按归属过滤（§7 / T12）。接口向后兼容，既有方法不变。
  */
 interface SettingsRepository {
+    /** Implementations must surface read failures instead of emitting defaults. */
+    fun observeAppearancePreferences(): Flow<com.example.webdavplayer.domain.model.AppearancePreferences> =
+        kotlinx.coroutines.flow.flow { throw UnsupportedOperationException("Appearance preferences unavailable") }
+    suspend fun getAppearancePreferences(): com.example.webdavplayer.domain.model.AppearancePreferences =
+        throw UnsupportedOperationException("Appearance preferences unavailable")
+    /** Each update preserves the other appearance field and unrelated settings atomically. */
+    suspend fun setThemeMode(value: com.example.webdavplayer.domain.model.ThemeMode): com.example.webdavplayer.domain.model.AppearancePreferences =
+        throw UnsupportedOperationException("Appearance preferences unavailable")
+    suspend fun setColorPalette(value: com.example.webdavplayer.domain.model.ColorPalette): com.example.webdavplayer.domain.model.AppearancePreferences =
+        throw UnsupportedOperationException("Appearance preferences unavailable")
     suspend fun getPlaybackPreferences(): com.example.webdavplayer.domain.model.PlaybackPreferences =
         com.example.webdavplayer.domain.model.PlaybackPreferences(engineType = getEngineType())
     fun observePlaybackPreferences(): Flow<com.example.webdavplayer.domain.model.PlaybackPreferences> =

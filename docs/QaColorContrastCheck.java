@@ -1,6 +1,6 @@
-// 极简 JVM 验证：校验 Color.kt 提取出的语义色对是否满足 WCAG AA 对比度。
-// 说明：Spacing / Color 对象依赖 Compose UI 运行时（.dp），沙箱无 Android SDK 无法编译运行，
-// 故此处对“从源码提取的 8 位十六进制字面量”做独立校验，作为静态核验的量化补充证据。
+// 历史配色样本的独立对比度计算，保留供复查旧报告。
+// 这里硬编码的颜色不读取当前源码，运行结果不能作为当前候选的配色验收。
+// 当前主题请运行 :app:testDebugUnitTest 中的 AppearanceColorSchemeTest。
 public class QaColorContrastCheck {
     static int[] rgb(String hex8) {
         if (hex8.length() != 8) throw new IllegalArgumentException("not 8-digit: " + hex8);
